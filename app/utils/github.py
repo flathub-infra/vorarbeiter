@@ -66,6 +66,8 @@ class GitHubAPIClient:
         }
 
     def _is_rate_limit_error(self, response: httpx.Response) -> bool:
+        if response.status_code == 429:
+            return True
         if response.status_code != 403:
             return False
         try:
@@ -504,7 +506,6 @@ async def set_pr_labels(
         url,
         json={"labels": labels},
         context={"git_repo": git_repo, "pr_number": pr_number},
-        raise_for_status=False,
     )
 
     if response and response.status_code == 200:

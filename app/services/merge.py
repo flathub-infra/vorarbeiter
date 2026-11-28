@@ -8,6 +8,12 @@ from typing import Any, cast
 
 import structlog
 from gql import Client, gql
+from gql.transport.exceptions import (
+    TransportConnectionFailed,
+    TransportProtocolError,
+    TransportQueryError,
+    TransportServerError,
+)
 from gql.transport.requests import RequestsHTTPTransport
 from sqlalchemy import or_, select, update
 from sqlalchemy.engine import CursorResult
@@ -22,12 +28,17 @@ from app.models.merge_request import (
     MergeStatus,
 )
 from app.schemas.merge import MergeCommand, parse_app_merge_command, parse_merge_command
+from app.services.task_queue import defer
 from app.utils.github import (
     GQL_EXCEPTIONS,
     REVIEWERS_TEAM,
+    GitHubUnavailable,
     create_pr_comment,
+    ensure_pr_comment,
     get_github_client,
+    retry_after_hint,
     set_pr_labels,
+    transient_failure,
 )
 from app.utils.github_app import GitHubAppInstallationAuth
 from app.utils.manifest import detect_appid_from_github
@@ -39,6 +50,9 @@ MERGE_WORKFLOW_REPO = "flathub-infra/vorarbeiter"
 MERGE_ERROR_REPO_CREATE_FAILED = "Failed to create repository"
 MERGE_ERROR_WORKFLOW_DISPATCH_FAILED = "Failed to dispatch merge workflow"
 MERGE_ERROR_GIT_PUSH_FAILED = "Git push workflow failed"
+FINALIZE_TASK = "app.tasks.finalize_merge"
+MERGE_COMPLETE_MARKER = "<!-- vorarbeiter:merge-complete:{merge_id} -->"
+GITHUB_GRAPHQL_INTERNAL_ERROR = "Something went wrong while executing your query"
 APP_MERGE_STATE_ATTEMPTS = 5
 APP_MERGE_STATE_DELAY = 2.0
 APP_MERGE_STATE_ERRORS = {
@@ -115,11 +129,16 @@ CLOSE_COMMENT_TEMPLATE = (
     "Thanks!"
 )
 
-GQL_GET_REPO_ID = gql(
+GQL_GET_BRANCH_PROTECTIONS = gql(
     """
-    query get_repo_id($repo: String!) {
+    query get_branch_protections($repo: String!) {
         repository(name: $repo, owner: "flathub") {
             id
+            branchProtectionRules(first: 100) {
+                nodes {
+                    pattern
+                }
+            }
         }
     }
     """
@@ -152,6 +171,19 @@ GQL_ADD_BRANCH_PROTECTION = gql(
     }
     """
 )
+
+
+def _is_transient_graphql_error(err: Exception) -> bool:
+    if isinstance(err, TransportQueryError):
+        return any(
+            error.get("type") == "RATE_LIMITED"
+            or "rate limit" in str(error.get("message", "")).lower()
+            or str(error.get("message", "")).startswith(GITHUB_GRAPHQL_INTERNAL_ERROR)
+            for error in err.errors or []
+        )
+    return isinstance(
+        err, (TransportConnectionFailed, TransportProtocolError, TransportServerError)
+    )
 
 
 @dataclass(frozen=True)
@@ -644,15 +676,7 @@ class MergeService:
                     f"Merge request is in state {merge_request.status.value}"
                 )
 
-            ctx = _FinalizeContext(
-                merge_id=merge_request.id,
-                pr_number=merge_request.pr_number,
-                app_id=merge_request.app_id,
-                target_branch=merge_request.target_branch,
-                pr_head_sha=merge_request.pr_head_sha,
-                collaborators=list(merge_request.collaborators),
-                repo_html_url=merge_request.repo_html_url,
-            )
+            pr_number = merge_request.pr_number
 
             update_values: dict[str, Any] = {"status": target_status}
             if target_status == MergeStatus.FAILED:
@@ -678,12 +702,29 @@ class MergeService:
                     "Merge request status changed concurrently"
                 )
 
+            if target_status == MergeStatus.FINALIZING:
+                await defer(db, FINALIZE_TASK, merge_id=str(merge_id))
+
         if status != "success":
             await self._post_comment(
-                ctx.pr_number,
+                pr_number,
                 "❌ Merge failed: git push workflow reported failure.",
             )
-            return
+
+    async def finalize(self, merge_id: uuid.UUID, final_attempt: bool) -> None:
+        async with get_db() as db:
+            merge_request = await db.get(MergeRequest, merge_id)
+            if merge_request is None or merge_request.status != MergeStatus.FINALIZING:
+                return
+            ctx = _FinalizeContext(
+                merge_id=merge_request.id,
+                pr_number=merge_request.pr_number,
+                app_id=merge_request.app_id,
+                target_branch=merge_request.target_branch,
+                pr_head_sha=merge_request.pr_head_sha,
+                collaborators=list(merge_request.collaborators),
+                repo_html_url=merge_request.repo_html_url,
+            )
 
         pr_metadata = None
         try:
@@ -703,9 +744,9 @@ class MergeService:
                     team_reviewers=list(pr_details.get("team_reviewers") or []),
                 )
 
-        await self._finalize(replace(ctx, pr_metadata=pr_metadata))
+        await self._finalize(replace(ctx, pr_metadata=pr_metadata), final_attempt)
 
-    async def _finalize(self, ctx: _FinalizeContext) -> None:
+    async def _finalize(self, ctx: _FinalizeContext, final_attempt: bool) -> None:
         merge_id = ctx.merge_id
         appid = ctx.app_id
         pr_number = ctx.pr_number
@@ -743,8 +784,16 @@ class MergeService:
                     errors.append("Failed to clear PR assignees/reviewers")
 
             repo_url = ctx.repo_html_url or f"https://github.com/flathub/{appid}"
-            if not await self._close_and_lock_pr(pr_number, repo_url):
+            if not await self._close_and_lock_pr(pr_number, repo_url, merge_id):
                 errors.append("Failed to close/lock PR")
+
+            if errors and transient_failure.get() and not final_attempt:
+                logger.warning(
+                    "Retrying merge finalization",
+                    merge_id=str(merge_id),
+                    errors=errors,
+                )
+                raise GitHubUnavailable(retry_after_hint.get())
 
             if errors:
                 await self._post_comment(
@@ -753,6 +802,8 @@ class MergeService:
                     "succeeded but some post-merge steps require manual "
                     "intervention:\n\n" + "\n".join(f"- {e}" for e in errors),
                 )
+        except GitHubUnavailable:
+            raise
         except Exception as err:
             logger.exception(
                 "Unexpected error during merge finalization",
@@ -931,9 +982,19 @@ class MergeService:
     async def _set_all_branch_protections(
         self, appid: str, patterns: tuple[str, ...]
     ) -> bool:
-        return await asyncio.to_thread(
-            self._set_all_branch_protections_sync, appid, patterns
-        )
+        try:
+            return await asyncio.to_thread(
+                self._set_all_branch_protections_sync, appid, patterns
+            )
+        except GQL_EXCEPTIONS as err:
+            logger.error(
+                "Failed to set branch protections",
+                appid=appid,
+                error=str(err),
+            )
+            if _is_transient_graphql_error(err):
+                transient_failure.set(True)
+            return False
 
     def _set_all_branch_protections_sync(
         self, appid: str, patterns: tuple[str, ...]
@@ -944,16 +1005,9 @@ class MergeService:
         )
         client = Client(transport=transport, fetch_schema_from_transport=False)
 
-        try:
-            repo_data = client.execute(GQL_GET_REPO_ID, variable_values={"repo": appid})
-        except GQL_EXCEPTIONS as err:
-            logger.error(
-                "Failed to fetch repo ID for branch protection",
-                appid=appid,
-                error=str(err),
-            )
-            return False
-
+        repo_data = client.execute(
+            GQL_GET_BRANCH_PROTECTIONS, variable_values={"repo": appid}
+        )
         if not isinstance(repo_data, dict):
             logger.error("Unexpected GraphQL response type", appid=appid)
             return False
@@ -961,24 +1015,20 @@ class MergeService:
         if not isinstance(repository, dict) or not repository.get("id"):
             logger.error("GraphQL repository not found or inaccessible", appid=appid)
             return False
-        repo_id = repository["id"]
 
-        success = True
+        existing = {
+            node["pattern"] for node in repository["branchProtectionRules"]["nodes"]
+        }
         for pattern in patterns:
-            try:
+            if pattern not in existing:
                 client.execute(
                     GQL_ADD_BRANCH_PROTECTION,
-                    variable_values={"repositoryID": repo_id, "pattern": pattern},
+                    variable_values={
+                        "repositoryID": repository["id"],
+                        "pattern": pattern,
+                    },
                 )
-            except GQL_EXCEPTIONS as err:
-                logger.error(
-                    "Failed to set branch protection",
-                    appid=appid,
-                    pattern=pattern,
-                    error=str(err),
-                )
-                success = False
-        return success
+        return True
 
     async def _add_collaborators(self, appid: str, collaborators: list[str]) -> bool:
         client = get_github_client()
@@ -1004,7 +1054,6 @@ class MergeService:
                 f"https://api.github.com/repos/flathub/{appid}/collaborators/{user}",
                 content=json.dumps({"permission": "push"}),
                 context={"appid": appid, "user": user},
-                raise_for_status=False,
             )
             if not response or response.status_code not in (201, 204):
                 logger.error("Failed to add collaborator", appid=appid, user=user)
@@ -1017,7 +1066,6 @@ class MergeService:
                 f"https://api.github.com/orgs/flathub/teams/{team}/repos/flathub/{appid}",
                 content=json.dumps({"permission": "push"}),
                 context={"appid": appid, "team": team},
-                raise_for_status=False,
             )
             if not response or response.status_code not in (204,):
                 logger.error("Failed to add team", appid=appid, team=team)
@@ -1031,7 +1079,6 @@ class MergeService:
             "delete",
             f"https://api.github.com/repos/flathub/{appid}/collaborators/{username}",
             context={"appid": appid, "username": username},
-            raise_for_status=False,
         )
         return response is not None and response.status_code == 204
 
@@ -1043,7 +1090,6 @@ class MergeService:
             "get",
             f"https://api.github.com/repos/flathub/{appid}/branches/{branch}",
             context={"appid": appid, "branch": branch},
-            raise_for_status=False,
         )
         if not response or response.status_code != 200:
             return False, False
@@ -1165,7 +1211,6 @@ class MergeService:
                 f"https://api.github.com/repos/{FLATHUB_REPO}/issues/{pr_number}/assignees",
                 content=json.dumps({"assignees": assignees}),
                 context={"pr_number": pr_number},
-                raise_for_status=False,
             )
             if not response or response.status_code != 200:
                 logger.error("Failed to remove assignees", pr_number=pr_number)
@@ -1188,7 +1233,6 @@ class MergeService:
                     }
                 ),
                 context={"pr_number": pr_number},
-                raise_for_status=False,
             )
             if not response or response.status_code != 200:
                 logger.error("Failed to remove review requests", pr_number=pr_number)
@@ -1196,18 +1240,14 @@ class MergeService:
 
         return success
 
-    async def _close_and_lock_pr(self, pr_number: int, repo_url: str) -> bool:
+    async def _close_and_lock_pr(
+        self, pr_number: int, repo_url: str, merge_id: uuid.UUID
+    ) -> bool:
         client = get_github_client()
-        comment = CLOSE_COMMENT_TEMPLATE.format(repo_url=repo_url)
+        marker = MERGE_COMPLETE_MARKER.format(merge_id=merge_id)
+        comment = f"{CLOSE_COMMENT_TEMPLATE.format(repo_url=repo_url)}\n\n{marker}"
 
-        comment_response = await client.request(
-            "post",
-            f"https://api.github.com/repos/{FLATHUB_REPO}/issues/{pr_number}/comments",
-            content=json.dumps({"body": comment}),
-            context={"pr_number": pr_number},
-            raise_for_status=False,
-        )
-        if not comment_response or comment_response.status_code != 201:
+        if not await ensure_pr_comment(FLATHUB_REPO, pr_number, marker, comment):
             logger.error("Failed to post close comment", pr_number=pr_number)
             return False
 
@@ -1216,7 +1256,6 @@ class MergeService:
             f"https://api.github.com/repos/{FLATHUB_REPO}/pulls/{pr_number}",
             content=json.dumps({"state": "closed"}),
             context={"pr_number": pr_number},
-            raise_for_status=False,
         )
         if not close_response or close_response.status_code != 200:
             logger.error("Failed to close PR", pr_number=pr_number)
@@ -1226,7 +1265,6 @@ class MergeService:
             "get",
             f"https://api.github.com/repos/{FLATHUB_REPO}/issues/{pr_number}",
             context={"pr_number": pr_number},
-            raise_for_status=False,
         )
         already_locked = (
             issue_response is not None
@@ -1240,10 +1278,10 @@ class MergeService:
                 f"https://api.github.com/repos/{FLATHUB_REPO}/issues/{pr_number}/lock",
                 content=json.dumps({"lock_reason": "resolved"}),
                 context={"pr_number": pr_number},
-                raise_for_status=False,
             )
             if not lock_response or lock_response.status_code != 204:
-                logger.warning("Failed to lock PR", pr_number=pr_number)
+                logger.error("Failed to lock PR", pr_number=pr_number)
+                return False
 
         return True
 

@@ -766,6 +766,11 @@ async def test_rate_limit_detection(mock_settings):
 
     assert client._is_rate_limit_error(normal_403_response) is False
 
+    too_many_requests_response = MagicMock()
+    too_many_requests_response.status_code = 429
+
+    assert client._is_rate_limit_error(too_many_requests_response) is True
+
 
 @pytest.mark.asyncio
 async def test_rate_limit_wait_time_from_retry_after(mock_settings):

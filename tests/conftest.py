@@ -54,6 +54,7 @@ def deferred(request):
         patch("app.services.permission_assessment.defer", stub),
         patch("app.services.flat_manager_events.defer", stub),
         patch("app.services.publishing.defer", stub),
+        patch("app.services.merge.defer", stub),
     ):
         yield stub
 

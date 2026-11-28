@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from gql.transport.exceptions import TransportQueryError, TransportServerError
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -13,6 +14,8 @@ from app.models import Pipeline, PipelineStatus
 from app.models.merge_request import MergeRequest, MergeStatus
 from app.schemas.merge import parse_app_merge_command, parse_merge_command
 from app.services.merge import (
+    FINALIZE_TASK,
+    GQL_GET_BRANCH_PROTECTIONS,
     MERGE_ERROR_WORKFLOW_DISPATCH_FAILED,
     MergeCallbackConflictError,
     MergeInvalidTokenError,
@@ -22,7 +25,7 @@ from app.services.merge import (
     _PrMetadata,
     resolve_target_branch,
 )
-from app.utils.github import is_reviewer_or_admin
+from app.utils.github import GitHubUnavailable, is_reviewer_or_admin, transient_failure
 from app.utils.manifest import _get_appid_from_manifest, _parse_manifest
 
 
@@ -742,8 +745,6 @@ class TestMergeServiceCloseAndLock:
     async def test_skips_lock_when_already_locked(self):
         service = MergeService()
 
-        comment_response = MagicMock()
-        comment_response.status_code = 201
         close_response = MagicMock()
         close_response.status_code = 200
         issue_response = MagicMock()
@@ -751,13 +752,16 @@ class TestMergeServiceCloseAndLock:
         issue_response.json.return_value = {"locked": True}
 
         mock_client = AsyncMock()
-        mock_client.request = AsyncMock(
-            side_effect=[comment_response, close_response, issue_response]
-        )
+        mock_client.request = AsyncMock(side_effect=[close_response, issue_response])
 
-        with patch("app.services.merge.get_github_client", return_value=mock_client):
+        with (
+            patch("app.services.merge.get_github_client", return_value=mock_client),
+            patch(
+                "app.services.merge.ensure_pr_comment", new=AsyncMock(return_value=True)
+            ),
+        ):
             result = await service._close_and_lock_pr(
-                123, "https://github.com/flathub/org.example.App"
+                123, "https://github.com/flathub/org.example.App", uuid.uuid4()
             )
 
         assert result is True
@@ -767,35 +771,34 @@ class TestMergeServiceCloseAndLock:
         assert not any(url.endswith("/lock") for url in urls)
 
     @pytest.mark.asyncio
-    async def test_locks_when_not_locked(self):
+    @pytest.mark.parametrize(("lock_status", "expected"), [(204, True), (500, False)])
+    async def test_lock_result_decides_success(self, lock_status, expected):
         service = MergeService()
 
-        comment_response = MagicMock()
-        comment_response.status_code = 201
         close_response = MagicMock()
         close_response.status_code = 200
         issue_response = MagicMock()
         issue_response.status_code = 200
         issue_response.json.return_value = {"locked": False}
         lock_response = MagicMock()
-        lock_response.status_code = 204
+        lock_response.status_code = lock_status
 
         mock_client = AsyncMock()
         mock_client.request = AsyncMock(
-            side_effect=[
-                comment_response,
-                close_response,
-                issue_response,
-                lock_response,
-            ]
+            side_effect=[close_response, issue_response, lock_response]
         )
 
-        with patch("app.services.merge.get_github_client", return_value=mock_client):
+        with (
+            patch("app.services.merge.get_github_client", return_value=mock_client),
+            patch(
+                "app.services.merge.ensure_pr_comment", new=AsyncMock(return_value=True)
+            ),
+        ):
             result = await service._close_and_lock_pr(
-                123, "https://github.com/flathub/org.example.App"
+                123, "https://github.com/flathub/org.example.App", uuid.uuid4()
             )
 
-        assert result is True
+        assert result is expected
         urls = [call.args[1] for call in mock_client.request.call_args_list]
         assert any(url.endswith("/lock") for url in urls)
 
@@ -1650,10 +1653,10 @@ class TestMergeServiceFinalize:
             ) as mock_close,
             patch.object(service, "_post_comment", new=AsyncMock()) as mock_comment,
         ):
-            await service._finalize(self._make_ctx(merge_id))
+            await service._finalize(self._make_ctx(merge_id), final_attempt=False)
 
         mock_close.assert_called_once_with(
-            123, "https://github.com/flathub/org.example.App"
+            123, "https://github.com/flathub/org.example.App", merge_id
         )
         mock_comment.assert_not_called()
 
@@ -1699,10 +1702,10 @@ class TestMergeServiceFinalize:
             ) as mock_close,
             patch.object(service, "_post_comment", new=AsyncMock()) as mock_comment,
         ):
-            await service._finalize(self._make_ctx(merge_id))
+            await service._finalize(self._make_ctx(merge_id), final_attempt=False)
 
         mock_close.assert_called_once_with(
-            123, "https://github.com/flathub/org.example.App"
+            123, "https://github.com/flathub/org.example.App", merge_id
         )
         mock_comment.assert_called_once()
         body = mock_comment.call_args.args[1]
@@ -1716,10 +1719,67 @@ class TestMergeServiceFinalize:
             assert mr.error is not None
             assert "branch protections" in mr.error
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("final_attempt", [False, True])
+    async def test_finalize_retries_transient_failures_until_final_attempt(
+        self, db_session_maker, final_attempt
+    ):
+        service = MergeService()
+        merge_id = uuid.uuid4()
+        await self._seed(db_session_maker, merge_id)
+        mock_get_db = create_realistic_get_db(db_session_maker)
+
+        async def transient_protection_failure(*args):
+            transient_failure.set(True)
+            return False
+
+        with (
+            patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()),
+            patch.object(
+                service, "_remove_collaborator", new=AsyncMock(return_value=True)
+            ),
+            patch.object(
+                service,
+                "_set_all_branch_protections",
+                new=transient_protection_failure,
+            ),
+            patch.object(
+                service, "_add_collaborators", new=AsyncMock(return_value=True)
+            ),
+            patch.object(
+                service,
+                "_verify_branch_state",
+                new=AsyncMock(return_value=(True, True)),
+            ),
+            patch.object(service, "_set_labels", new=AsyncMock(return_value=True)),
+            patch.object(
+                service, "_clear_pr_metadata", new=AsyncMock(return_value=True)
+            ),
+            patch.object(
+                service, "_close_and_lock_pr", new=AsyncMock(return_value=True)
+            ),
+            patch.object(service, "_post_comment", new=AsyncMock()) as mock_comment,
+        ):
+            if final_attempt:
+                await service._finalize(self._make_ctx(merge_id), final_attempt=True)
+            else:
+                with pytest.raises(GitHubUnavailable):
+                    await service._finalize(
+                        self._make_ctx(merge_id), final_attempt=False
+                    )
+
+        assert mock_comment.called is final_attempt
+        async with db_session_maker() as session:
+            mr = await session.get(MergeRequest, merge_id)
+            assert mr is not None
+            assert mr.status == (
+                MergeStatus.FAILED if final_attempt else MergeStatus.FINALIZING
+            )
+
 
 class TestMergeCallback:
     @pytest.mark.asyncio
-    async def test_callback_success(self, db_session_maker):
+    async def test_callback_success(self, db_session_maker, deferred):
         service = MergeService()
         merge_id = uuid.uuid4()
         token = "test_token_abc"
@@ -1742,52 +1802,21 @@ class TestMergeCallback:
             session.add(mr)
             await session.commit()
 
-        with (
-            patch("app.services.merge.get_db") as mock_get_db_factory,
-            patch.object(service, "_finalize", new_callable=AsyncMock) as mock_finalize,
-            patch.object(
-                service,
-                "_get_pr_details",
-                new=AsyncMock(
-                    return_value=_pr_details(
-                        labels=["migrate-app-id"],
-                        assignees=["assignee"],
-                        user_reviewers=["reviewer"],
-                        team_reviewers=["team"],
-                    )
-                ),
-            ),
-        ):
-            from tests.conftest import create_mock_get_db
+        mock_get_db = create_realistic_get_db(db_session_maker)
 
-            mock_session = AsyncMock(spec=AsyncSession)
-            mock_mr = MagicMock()
-            mock_mr.status = MergeStatus.PUSHING
-            mock_mr.callback_token = token
-            mock_mr.pr_number = 123
-
-            mock_session.get = AsyncMock(return_value=mock_mr)
-            mock_get_db_factory.return_value = create_mock_get_db(
-                mock_session
-            ).__wrapped__(use_replica=False)
-
-            mock_get_db = create_realistic_get_db(db_session_maker)
-
-            mock_get_db_factory.side_effect = None
-            mock_get_db_factory.return_value = mock_get_db()
-
+        with patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()):
             await service.handle_callback(merge_id, token, "success")
-            mock_finalize.assert_called_once()
-            ctx = mock_finalize.call_args.args[0]
-            assert ctx.pr_metadata == _PrMetadata(
-                labels=["migrate-app-id"],
-                assignees=["assignee"],
-                user_reviewers=["reviewer"],
-                team_reviewers=["team"],
-            )
+
+        deferred.assert_awaited_once()
+        assert deferred.await_args.args[1] == FINALIZE_TASK
+        assert deferred.await_args.kwargs == {"merge_id": str(merge_id)}
+        async with db_session_maker() as session:
+            mr = await session.get(MergeRequest, merge_id)
+            assert mr is not None
+            assert mr.status == MergeStatus.FINALIZING
 
     @pytest.mark.asyncio
-    async def test_callback_invalid_token(self, db_session_maker):
+    async def test_callback_invalid_token(self, db_session_maker, deferred):
         service = MergeService()
         merge_id = uuid.uuid4()
 
@@ -1812,11 +1841,10 @@ class TestMergeCallback:
 
         with (
             patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()),
-            patch.object(service, "_finalize", new_callable=AsyncMock) as mock_finalize,
+            pytest.raises(MergeInvalidTokenError),
         ):
-            with pytest.raises(MergeInvalidTokenError):
-                await service.handle_callback(merge_id, "wrong_token", "success")
-            mock_finalize.assert_not_called()
+            await service.handle_callback(merge_id, "wrong_token", "success")
+        deferred.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_callback_missing_merge_raises_not_found(self, db_session_maker):
@@ -1863,7 +1891,7 @@ class TestMergeCallback:
             await service.handle_callback(merge_id, "correct_token", "success")
 
     @pytest.mark.asyncio
-    async def test_callback_failure_marks_failed(self, db_session_maker):
+    async def test_callback_failure_marks_failed(self, db_session_maker, deferred):
         service = MergeService()
         merge_id = uuid.uuid4()
 
@@ -1890,7 +1918,6 @@ class TestMergeCallback:
         with (
             patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()),
             patch.object(service, "_post_comment", new=AsyncMock()) as mock_comment,
-            patch.object(service, "_finalize", new_callable=AsyncMock) as mock_finalize,
         ):
             await service.handle_callback(merge_id, "correct_token", "failure")
 
@@ -1901,7 +1928,7 @@ class TestMergeCallback:
             assert mr.error == "Git push workflow failed"
             assert mr.completed_at is not None
 
-        mock_finalize.assert_not_called()
+        deferred.assert_not_awaited()
         mock_comment.assert_called_once_with(
             123,
             "❌ Merge failed: git push workflow reported failure.",
@@ -2232,3 +2259,79 @@ class TestCloseCommand:
             }
         else:
             client.request.assert_not_awaited()
+
+
+def test_branch_protections_create_only_missing_patterns():
+    client = MagicMock()
+    client.execute.side_effect = lambda query, variable_values: (
+        {
+            "repository": {
+                "id": "R_1",
+                "branchProtectionRules": {"nodes": [{"pattern": "master"}]},
+            }
+        }
+        if query is GQL_GET_BRANCH_PROTECTIONS
+        else {}
+    )
+    with patch("app.services.merge.Client", return_value=client):
+        result = MergeService()._set_all_branch_protections_sync(
+            "org.example.App", ("master", "beta")
+        )
+
+    assert result is True
+    created = [
+        call.kwargs["variable_values"]["pattern"]
+        for call in client.execute.call_args_list
+        if call.args[0] is not GQL_GET_BRANCH_PROTECTIONS
+    ]
+    assert created == ["beta"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "transient"),
+    [
+        (
+            TransportQueryError(
+                "error",
+                errors=[
+                    {
+                        "message": "Something went wrong while executing your "
+                        "query on 2026-11-28T21:07:40Z."
+                    }
+                ],
+            ),
+            True,
+        ),
+        (
+            TransportQueryError(
+                "error",
+                errors=[{"message": "You have exceeded a secondary rate limit."}],
+            ),
+            True,
+        ),
+        (
+            TransportQueryError(
+                "error", errors=[{"type": "RATE_LIMITED", "message": "limit"}]
+            ),
+            True,
+        ),
+        (
+            TransportQueryError(
+                "error", errors=[{"type": "FORBIDDEN", "message": "denied"}]
+            ),
+            False,
+        ),
+        (TransportServerError("502 Bad Gateway", 502), True),
+    ],
+)
+async def test_branch_protection_errors_retry_only_when_transient(error, transient):
+    transient_failure.set(False)
+    service = MergeService()
+    with patch.object(service, "_set_all_branch_protections_sync", side_effect=error):
+        result = await service._set_all_branch_protections(
+            "org.example.App", ("master",)
+        )
+
+    assert result is False
+    assert transient_failure.get() is transient

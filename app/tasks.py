@@ -12,6 +12,8 @@ from app.services import (
     build_diagnosis,
     flat_manager_events,
     github_notifier,
+    merge,
+    merge_service,
     permission_assessment,
     publishing,
     publishing_service,
@@ -25,6 +27,7 @@ from app.utils.github import GitHubUnavailable, retry_after_hint, transient_fail
 logger = structlog.get_logger(__name__)
 
 WEBHOOK_PUSH_MAX_ATTEMPTS = 10
+FINALIZE_MERGE_MAX_ATTEMPTS = 8
 
 
 @app.task(
@@ -164,6 +167,24 @@ async def add_comment_reaction(git_repo: str, comment_id: int) -> None:
         transient_failure.get()
     ):
         raise GitHubUnavailable(retry_after_hint.get())
+
+
+@app.task(
+    name=merge.FINALIZE_TASK,
+    queue="github",
+    pass_context=True,
+    retry=QueueRetryStrategy(
+        max_attempts=FINALIZE_MERGE_MAX_ATTEMPTS,
+        exponential_wait=2,
+        retry_exceptions={GitHubUnavailable},
+    ),
+)
+async def finalize_merge(context: JobContext, merge_id: str) -> None:
+    retry_after_hint.set(None)
+    transient_failure.set(False)
+    await merge_service.finalize(
+        uuid.UUID(merge_id), context.job.attempts >= FINALIZE_MERGE_MAX_ATTEMPTS
+    )
 
 
 @app.task(
