@@ -118,6 +118,8 @@ CLOSE_COMMENT_TEMPLATE = (
     "Next steps:\n\n"
     "- Accept the [invite]({repo_url}/invitations) to be a collaborator on the "
     "repository within a week. Make sure to enable 2FA on GitHub first.\n"
+    '- Watch the [repository]({repo_url}) with "All Activity" to get notified '
+    "about new issues and pull requests, including build failure reports.\n"
     "- If you have never maintained an app on Flathub before, go through the "
     "[App maintenance guide]"
     "(https://docs.flathub.org/docs/for-app-authors/maintenance).\n"
