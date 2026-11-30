@@ -18,7 +18,9 @@ _get_manifest app_id:
 _get_build_subject:
     #!/usr/bin/env bash
     set -euxo pipefail
-    commit_msg=$(git log -1 --pretty=%s)
+    ref=HEAD
+    git rev-parse --verify -q HEAD^2 >/dev/null && ref=HEAD^2
+    commit_msg=$(git log -1 --pretty=%s "$ref")
     commit_hash=$(git rev-parse --short=12 HEAD)
     subject="$commit_msg ($commit_hash)"
     subject="${subject//[^[:ascii:]]/}"
