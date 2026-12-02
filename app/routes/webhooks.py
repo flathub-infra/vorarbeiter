@@ -48,6 +48,7 @@ from app.utils.github import (
     add_issue_comment,
     close_github_issue,
     create_pr_comment,
+    fetch_flathub_json,
     get_github_client,
     get_ref_sha,
     is_issue_edited,
@@ -745,46 +746,6 @@ def should_store_event(payload: dict) -> bool:
             return True
 
     return False
-
-
-async def fetch_flathub_json(
-    repo: str,
-    ref: str,
-) -> dict[str, Any] | None:
-    url = f"https://api.github.com/repos/{repo}/contents/flathub.json?ref={ref}"
-    client = get_github_client()
-
-    try:
-        response = await client.request(
-            "get",
-            url,
-            headers={"Accept": "application/vnd.github.raw+json"},
-            context={"repo": repo, "ref": ref},
-            raise_for_status=False,
-        )
-        if response is None:
-            return None
-        if response.status_code == 404:
-            return {}
-        response.raise_for_status()
-        data = response.json()
-        if not isinstance(data, dict):
-            logger.warning("flathub.json is not a JSON object", repo=repo, ref=ref)
-            return {}
-        return data
-    except json.JSONDecodeError as err:
-        logger.warning(
-            "Failed to decode flathub.json", error=str(err), repo=repo, ref=ref
-        )
-        return None
-    except (httpx.HTTPError, ValueError) as err:
-        logger.error(
-            "Error fetching flathub.json from GitHub",
-            error=str(err),
-            repo=repo,
-            ref=ref,
-        )
-        return None
 
 
 async def get_pr_files(repo: str, number: int) -> list[dict] | None:

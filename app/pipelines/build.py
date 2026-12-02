@@ -1077,7 +1077,9 @@ class BuildPipeline:
                     pipeline.status = PipelineStatus.CANCELLED
                     pipeline.finished_at = datetime.now(tz=UTC)
 
-            if pipeline.status == PipelineStatus.FAILED or infrastructure_cancellation:
+            if pipeline.params.get("workflow_id") != "reprocheck.yml" and (
+                pipeline.status == PipelineStatus.FAILED or infrastructure_cancellation
+            ):
                 await enqueue_diagnosis(db, pipeline)
 
             if infrastructure_cancellation and pipeline.flat_manager_repo == "test":

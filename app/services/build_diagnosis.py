@@ -58,6 +58,7 @@ from app.services.github_actions import (
 )
 from app.utils.github import (
     ensure_pr_comment,
+    fetch_flathub_json,
     get_check_run_annotations,
     get_github_actions_client,
     get_github_client,
@@ -850,6 +851,13 @@ async def run_diagnosis(pipeline: Pipeline, row: BuildDiagnosis) -> dict[str, An
             except Cancelled as exc:
                 issue = {"category": CANCELLED, "summary": str(exc), "evidence": []}
                 return completed({"result": {"issues": [issue]}}, started)
+            flathub_json = await fetch_flathub_json(
+                pipeline.params["repo"], pipeline.params["sha"]
+            )
+            if flathub_json is None:
+                raise TransientError("failed to fetch flathub.json")
+            if flathub_json.get("disable-llm-diagnosis") is True:
+                raise Skipped("disabled in flathub.json")
             for attempt in (1, 2):
                 deps = Deps(
                     jobs=jobs,

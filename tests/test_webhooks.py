@@ -1166,7 +1166,7 @@ async def test_receive_github_webhook_ignores_submodule_only_pr(mock_db):
 
 @pytest.mark.asyncio
 async def test_fetch_flathub_json_success(mock_httpx):
-    from app.routes.webhooks import fetch_flathub_json
+    from app.utils.github import fetch_flathub_json
 
     mock_response = mock_httpx.set_response(
         "request",
@@ -1194,7 +1194,7 @@ async def test_fetch_flathub_json_success(mock_httpx):
 
 @pytest.mark.asyncio
 async def test_fetch_flathub_json_missing_file(mock_httpx):
-    from app.routes.webhooks import fetch_flathub_json
+    from app.utils.github import fetch_flathub_json
 
     mock_response = mock_httpx.set_response("request", status_code=404)
 

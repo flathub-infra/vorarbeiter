@@ -182,6 +182,24 @@ async def test_submission_pull_request_defers_one_job(db_session_maker, connecto
     assert pipeline.status == PipelineStatus.FAILED
 
 
+@pytest.mark.asyncio
+async def test_reprocheck_failure_defers_none(db_session_maker, connector):
+    pipeline_id = await failure_callback(
+        db_session_maker,
+        params={
+            "build_pipeline_id": str(uuid.uuid4()),
+            "owner": "flathub-infra",
+            "repo": "vorarbeiter",
+            "workflow_id": "reprocheck.yml",
+            "ref": "main",
+        },
+    )
+
+    assert diagnosis_jobs(connector) == []
+    async with db_session_maker() as db:
+        assert await db.get(BuildDiagnosis, pipeline_id) is None
+
+
 async def pending_row(db_session_maker) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
     async with db_session_maker() as db:
@@ -249,8 +267,53 @@ def mock_github(run_status: str = "completed", annotations: tuple[str, ...] = ()
             "app.services.build_diagnosis.get_check_run_annotations",
             AsyncMock(return_value=[{"message": m} for m in annotations]),
         ),
+        patch(
+            "app.services.build_diagnosis.fetch_flathub_json",
+            AsyncMock(return_value={}),
+        ),
     ):
         yield
+
+
+@pytest.mark.asyncio
+async def test_opted_out_app_skips_models(db_session_maker, connector):
+    pipeline_id = await pending_row(db_session_maker)
+    run = AsyncMock()
+
+    with (
+        mock_github(),
+        patch(
+            "app.services.build_diagnosis.fetch_flathub_json",
+            AsyncMock(return_value={"disable-llm-diagnosis": True}),
+        ),
+        patch.object(build_diagnosis.agent, "run", run),
+    ):
+        await diagnose(pipeline_id, attempts=0, rate_limit_retries=0)
+
+    row = await get_row(db_session_maker, pipeline_id)
+    assert row.status == BuildDiagnosisStatus.SKIPPED
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_unreadable_flathub_json_skips_models(db_session_maker, connector):
+    pipeline_id = await pending_row(db_session_maker)
+    run = AsyncMock()
+
+    with (
+        mock_github(),
+        patch(
+            "app.services.build_diagnosis.fetch_flathub_json",
+            AsyncMock(return_value=None),
+        ),
+        patch.object(build_diagnosis.agent, "run", run),
+        pytest.raises(build_diagnosis.TransientError),
+    ):
+        await diagnose(pipeline_id, attempts=0, rate_limit_retries=0)
+
+    row = await get_row(db_session_maker, pipeline_id)
+    assert row.status == BuildDiagnosisStatus.PENDING
+    run.assert_not_awaited()
 
 
 @pytest.mark.asyncio

@@ -864,6 +864,46 @@ async def get_github_issue(git_repo: str, issue_number: int) -> dict | None:
     return None
 
 
+async def fetch_flathub_json(
+    repo: str,
+    ref: str,
+) -> dict[str, Any] | None:
+    url = f"https://api.github.com/repos/{repo}/contents/flathub.json?ref={ref}"
+    client = get_github_client()
+
+    try:
+        response = await client.request(
+            "get",
+            url,
+            headers={"Accept": "application/vnd.github.raw+json"},
+            context={"repo": repo, "ref": ref},
+            raise_for_status=False,
+        )
+        if response is None:
+            return None
+        if response.status_code == 404:
+            return {}
+        response.raise_for_status()
+        data = response.json()
+        if not isinstance(data, dict):
+            logger.warning("flathub.json is not a JSON object", repo=repo, ref=ref)
+            return {}
+        return data
+    except json.JSONDecodeError as err:
+        logger.warning(
+            "Failed to decode flathub.json", error=str(err), repo=repo, ref=ref
+        )
+        return None
+    except (httpx.HTTPError, ValueError) as err:
+        logger.error(
+            "Error fetching flathub.json from GitHub",
+            error=str(err),
+            repo=repo,
+            ref=ref,
+        )
+        return None
+
+
 async def reopen_github_issue(git_repo: str, issue_number: int) -> bool:
     if not git_repo:
         logger.error("Missing git_repo for GitHub issue. Skipping issue reopen.")
