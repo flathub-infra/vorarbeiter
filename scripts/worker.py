@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 
 import asyncio
+import logging
 import signal
 import sys
 from pathlib import Path
 
 import sentry_sdk
 import structlog
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -24,8 +26,9 @@ def setup_observability() -> None:
         sentry_sdk.init(
             dsn=settings.sentry_dsn,
             traces_sample_rate=0.1,
-            profiles_sample_rate=0.1,
-            enable_tracing=True,
+            profile_session_sample_rate=0.1,
+            profile_lifecycle="trace",
+            integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
         )
         logger.info("Sentry integration initialized", dsn=settings.sentry_dsn)
 

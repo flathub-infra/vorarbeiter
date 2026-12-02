@@ -1,10 +1,12 @@
 import json
+import logging
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import httpx2 as httpx
 import pytest
 import sentry_sdk
+from sentry_sdk.integrations.logging import LoggingIntegration
 from sentry_sdk.transport import Transport
 
 from app.services.github_actions import GitHubActionsService
@@ -188,7 +190,10 @@ async def test_dispatch_failure_reason_reaches_sentry_without_credentials():
                 transport=DiscardTransport(),
                 before_send=capture,
                 # Test emitted diagnostics independently of stack-local collection.
-                include_local_variables=False,
+                data_collection={"stack_frame_variables": False},
+                integrations=[
+                    LoggingIntegration(level=None, event_level=logging.ERROR)
+                ],
             )
         )
         try:
