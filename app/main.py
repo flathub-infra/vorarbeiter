@@ -1,9 +1,11 @@
+import logging
 from contextlib import asynccontextmanager
 
 import sentry_sdk
 import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sentry_sdk.integrations.logging import LoggingIntegration
 
 from app.config import settings
 from app.logger import setup_logging
@@ -27,8 +29,9 @@ if settings.sentry_dsn:
     sentry_sdk.init(
         dsn=settings.sentry_dsn,
         traces_sample_rate=0.1,
-        profiles_sample_rate=0.1,
-        enable_tracing=True,
+        profile_session_sample_rate=0.1,
+        profile_lifecycle="trace",
+        integrations=[LoggingIntegration(level=None, event_level=logging.ERROR)],
     )
     logger.info("Sentry integration initialized", dsn=settings.sentry_dsn)
 
