@@ -74,7 +74,9 @@ async def test_handle_superseded_pipelines(
         ),
         patch.object(publishing_service.flat_manager, "purge") as mock_purge,
     ):
-        await publishing_service._handle_superseded_pipelines(duplicates, result)
+        await publishing_service._handle_superseded_pipelines(
+            duplicates, result, datetime.now(UTC)
+        )
 
     assert result.superseded == ([str(duplicates[0].id)] if superseded else [])
     assert (duplicates[0].status == PipelineStatus.SUPERSEDED) is superseded
@@ -103,7 +105,9 @@ async def test_handle_superseded_pipelines_purge_error(
             response=MagicMock(status_code=404, text="Not found"),
         )
 
-        await publishing_service._handle_superseded_pipelines(duplicates, result)
+        await publishing_service._handle_superseded_pipelines(
+            duplicates, result, datetime.now(UTC)
+        )
 
         assert len(result.superseded) == 1
         assert duplicates[0].status == PipelineStatus.SUPERSEDED
@@ -695,6 +699,40 @@ async def test_publish_pipeline_under_review_waits_for_the_next_event(
         row = await db.get(Pipeline, pipeline.id)
         assert row.review_required is True
         assert row.status == PipelineStatus.COMMITTED
+
+
+@pytest.mark.asyncio
+async def test_publish_pipeline_finalizes_published_duplicate_without_job_id(
+    publishing_service, publish_db
+):
+    newest, older = await add_committed(publish_db, 2)
+    states = {newest.build_id: (2, 0), older.build_id: (2, 2)}
+
+    async def get_build_info(build_id):
+        repo_state, published_state = states[build_id]
+        return {
+            "build": {"repo_state": repo_state, "published_state": published_state},
+            "checks": [],
+        }
+
+    with (
+        patch.object(
+            publishing_service.flat_manager,
+            "get_build_info",
+            AsyncMock(side_effect=get_build_info),
+        ),
+        patch.object(publishing_service.flat_manager, "publish"),
+        patch.object(publishing_service.flat_manager, "purge") as purge,
+        patch(
+            "app.pipelines.build.BuildPipeline.handle_publication", AsyncMock()
+        ) as handle_publication,
+    ):
+        await publishing_service.publish_pipeline("org.test.App", "stable")
+
+    purge.assert_not_called()
+    [(args, _)] = handle_publication.await_args_list
+    assert args[0].id == older.id
+    assert await status_of(publish_db, older) == PipelineStatus.PUBLISHED
 
 
 @pytest.mark.asyncio

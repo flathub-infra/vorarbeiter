@@ -120,22 +120,27 @@ class PublishingService:
         candidate = sorted_pipelines[0]
         duplicates = sorted_pipelines[1:]
 
-        await self._handle_superseded_pipelines(duplicates, result)
+        await self._handle_superseded_pipelines(duplicates, result, now)
         await self._process_candidate_pipeline(
             candidate, app_id, flat_manager_repo, result, now
         )
 
     async def _handle_superseded_pipelines(
-        self, pipelines: list[Pipeline], result: PublishResult
+        self, pipelines: list[Pipeline], result: PublishResult, now: datetime
     ) -> None:
         for pipeline in pipelines:
-            if pipeline.build_id and await self._publication_started(pipeline):
-                logger.info(
-                    "Not superseding pipeline whose publication started",
-                    pipeline_id=str(pipeline.id),
-                    build_id=pipeline.build_id,
-                )
-                continue
+            if pipeline.build_id:
+                published_state = await self._published_state(pipeline)
+                if published_state == PublishedState.PUBLISHED:
+                    await self._handle_published(pipeline, result, now)
+                    continue
+                if published_state in (None, PublishedState.PUBLISHING):
+                    logger.info(
+                        "Not superseding pipeline whose publication started",
+                        pipeline_id=str(pipeline.id),
+                        build_id=pipeline.build_id,
+                    )
+                    continue
             if pipeline.status != PipelineStatus.SUPERSEDED:
                 pipeline.status = PipelineStatus.SUPERSEDED
                 logger.info(
@@ -151,18 +156,38 @@ class PublishingService:
             if pipeline.build_id:
                 await self._purge_build(pipeline.build_id, str(pipeline.id))
 
-    async def _publication_started(self, pipeline: Pipeline) -> bool:
+    async def _published_state(self, pipeline: Pipeline) -> PublishedState | None:
         try:
             build_info = await self._get_build_info(pipeline)
         except (httpx.HTTPError, ValueError):
-            return True
+            return None
         assert build_info is not None
         build_data = build_info["build"]
         self._update_job_ids(pipeline, build_data)
-        return PublishedState(build_data["published_state"]) in (
-            PublishedState.PUBLISHING,
-            PublishedState.PUBLISHED,
-        )
+        return PublishedState(build_data["published_state"])
+
+    async def _handle_published(
+        self, pipeline: Pipeline, result: PublishResult, now: datetime
+    ) -> None:
+        if pipeline.publish_job_id is not None:
+            logger.info(
+                "Pipeline published in flat-manager, waiting for publish job",
+                pipeline_id=str(pipeline.id),
+                publish_job_id=pipeline.publish_job_id,
+            )
+        elif pipeline.status != PipelineStatus.PUBLISHED:
+            logger.info(
+                "Pipeline already marked as published in flat-manager",
+                pipeline_id=str(pipeline.id),
+                build_id=pipeline.build_id,
+            )
+            pipeline.status = PipelineStatus.PUBLISHED
+            pipeline.published_at = now
+            from app.pipelines.build import BuildPipeline
+
+            await BuildPipeline().handle_publication(pipeline)
+        if str(pipeline.id) not in result.published:
+            result.published.append(str(pipeline.id))
 
     async def _purge_build(self, build_id: int, pipeline_id: str) -> None:
         try:
@@ -290,25 +315,7 @@ class PublishingService:
         )
 
         if published_state == PublishedState.PUBLISHED:
-            if pipeline.publish_job_id is not None:
-                logger.info(
-                    "Pipeline published in flat-manager, waiting for publish job",
-                    pipeline_id=str(pipeline.id),
-                    publish_job_id=pipeline.publish_job_id,
-                )
-            elif pipeline.status != PipelineStatus.PUBLISHED:
-                logger.info(
-                    "Pipeline already marked as published in flat-manager",
-                    pipeline_id=str(pipeline.id),
-                    build_id=pipeline.build_id,
-                )
-                pipeline.status = PipelineStatus.PUBLISHED
-                pipeline.published_at = now
-                from app.pipelines.build import BuildPipeline
-
-                await BuildPipeline().handle_publication(pipeline)
-            if str(pipeline.id) not in result.published:
-                result.published.append(str(pipeline.id))
+            await self._handle_published(pipeline, result, now)
             return
 
         if published_state == PublishedState.PUBLISHING:
