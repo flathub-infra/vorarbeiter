@@ -194,7 +194,7 @@ class PublishingService:
             if build_info is None:
                 return
 
-            self._update_job_ids(pipeline, build_info)
+            self._update_job_ids(pipeline, build_info.get("build", {}))
             await self._handle_build_state(pipeline, build_info, result, now)
 
         except Exception as e:
@@ -282,6 +282,9 @@ class PublishingService:
                 )
                 pipeline.status = PipelineStatus.PUBLISHED
                 pipeline.published_at = now
+                from app.pipelines.build import BuildPipeline
+
+                await BuildPipeline().handle_publication(pipeline)
             if str(pipeline.id) not in result.published:
                 result.published.append(str(pipeline.id))
             return

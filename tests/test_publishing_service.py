@@ -175,12 +175,16 @@ async def test_handle_build_state_already_published(publishing_service):
     result = PublishResult()
     now = datetime.now(UTC)
 
-    await publishing_service._handle_build_state(pipeline, build_info, result, now)
+    with patch(
+        "app.pipelines.build.BuildPipeline.handle_publication", AsyncMock()
+    ) as handle_publication:
+        await publishing_service._handle_build_state(pipeline, build_info, result, now)
 
     assert pipeline.status == PipelineStatus.PUBLISHED
     assert pipeline.published_at == now
     assert len(result.published) == 1
     assert str(pipeline.id) in result.published
+    handle_publication.assert_awaited_once_with(pipeline)
 
 
 @pytest.mark.asyncio
@@ -611,10 +615,10 @@ async def test_publish_pipeline_leaves_tracked_publish_to_job_events(
     publishing_service, publish_db
 ):
     [pipeline] = await add_committed(publish_db, 1)
-    async with publish_db() as db:
-        (await db.get(Pipeline, pipeline.id)).publish_job_id = 456
-        await db.commit()
-    info = {"build": {"repo_state": 2, "published_state": 2}, "checks": []}
+    info = {
+        "build": {"repo_state": 2, "published_state": 2, "publish_job_id": 456},
+        "checks": [],
+    }
 
     with (
         patch.object(
@@ -630,4 +634,5 @@ async def test_publish_pipeline_leaves_tracked_publish_to_job_events(
     async with publish_db() as db:
         row = await db.get(Pipeline, pipeline.id)
         assert row.status == PipelineStatus.COMMITTED
+        assert row.publish_job_id == 456
         assert row.published_at is None
