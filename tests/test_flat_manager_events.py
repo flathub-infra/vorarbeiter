@@ -236,6 +236,37 @@ async def test_event_for_pipeline_in_another_state_is_ignored(
 
 
 @pytest.mark.asyncio
+async def test_event_ahead_of_pipeline_retries_until_it_catches_up(
+    db_session_maker, env
+):
+    pipeline = make_pipeline()
+    await add(db_session_maker, pipeline)
+    publish = payload(JobKind.PUBLISH, 20, results=json.dumps({"update-repo-job": 30}))
+    await add(
+        db_session_maker,
+        FlatManagerWebhookDelivery(
+            id=publish["id"],
+            event_type=publish["type"],
+            payload=publish,
+            received_at=datetime.now(UTC),
+        ),
+    )
+
+    with pytest.raises(PipelineNotReady):
+        await process_event(publish["id"])
+    assert (
+        await load(db_session_maker, FlatManagerWebhookDelivery, publish["id"])
+    ).processed_at is None
+
+    await deliver(db_session_maker, payload(JobKind.COMMIT, 10))
+    await process_event(publish["id"])
+
+    loaded = await load(db_session_maker, Pipeline, pipeline.id)
+    assert loaded.status == PipelineStatus.PUBLISHING
+    assert loaded.update_repo_job_id == 30
+
+
+@pytest.mark.asyncio
 async def test_event_before_job_id_is_stored_retries_then_resolves(
     db_session_maker, env
 ):

@@ -28,6 +28,13 @@ JOB_PIPELINE_STATES = {
     JobKind.PUBLISH: ("publish_job_id", PipelineStatus.COMMITTED),
     JobKind.UPDATE_REPO: ("update_repo_job_id", PipelineStatus.PUBLISHING),
 }
+PIPELINE_STAGES = (
+    PipelineStatus.PENDING,
+    PipelineStatus.RUNNING,
+    PipelineStatus.SUCCEEDED,
+    PipelineStatus.COMMITTED,
+    PipelineStatus.PUBLISHING,
+)
 
 
 class PipelineNotReady(Exception):
@@ -174,6 +181,10 @@ async def _apply(db: AsyncSession, event: JobFinished, pipeline: Pipeline) -> No
             **{column: job.id},
         )
     if pipeline.status != expected_status:
+        if pipeline.status in PIPELINE_STAGES and PIPELINE_STAGES.index(
+            pipeline.status
+        ) < PIPELINE_STAGES.index(expected_status):
+            raise PipelineNotReady(pipeline.id)
         logger.info(
             "Ignoring flat-manager event for pipeline in another state",
             pipeline_id=str(pipeline.id),
