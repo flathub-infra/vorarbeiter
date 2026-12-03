@@ -1370,6 +1370,11 @@ async def process_github_webhook(
 
             await invite_service.handle_invite_command(payload)
             return {"message": "Invite command received and processing."}
+        if raw_comment.startswith("/unarchive"):
+            from app.services import unarchive_service
+
+            await unarchive_service.handle_unarchive_command(payload)
+            return {"message": "Unarchive command received and processing."}
 
     if (
         repo_name == "flathub/flathub"

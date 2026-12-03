@@ -766,6 +766,24 @@ async def test_receive_github_webhook_dispatches_invite_comment(is_pr: bool):
     mock_handle_invite.assert_awaited_once_with(payload)
 
 
+@pytest.mark.parametrize("is_pr", [False, True])
+@pytest.mark.asyncio
+async def test_receive_github_webhook_dispatches_unarchive_comment(is_pr: bool):
+    payload = dict(SAMPLE_FLATHUB_MERGE_PAYLOAD)
+    payload["comment"] = {"body": "/unarchive repo=org.example.App"}
+    if not is_pr:
+        payload["issue"] = {"number": 42}
+
+    with patch(
+        "app.services.unarchive_service.handle_unarchive_command",
+        new_callable=AsyncMock,
+    ) as mock_handle_unarchive:
+        response = await process_github_webhook(uuid.uuid4(), None, payload)
+
+    assert response["message"] == "Unarchive command received and processing."
+    mock_handle_unarchive.assert_awaited_once_with(payload)
+
+
 @pytest.mark.parametrize(
     ("body", "is_pr", "posted"),
     [
