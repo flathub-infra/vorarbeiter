@@ -87,9 +87,9 @@ async def process_github_webhook(
     payload: dict[str, Any],
 ) -> None:
     try:
-        if context.job.attempts and not await webhooks.is_replayable(
-            event_name, payload
-        ):
+        if (
+            context.job.attempts or webhooks.is_push_payload(payload)
+        ) and not await webhooks.is_replayable(event_name, payload):
             logger.warning(
                 "Skipping replayed GitHub webhook",
                 delivery_id=delivery_id,
