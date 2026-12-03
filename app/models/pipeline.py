@@ -1,12 +1,12 @@
 import secrets
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Any
 
 import sqlalchemy
 from sqlalchemy import JSON, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import NO_VALUE, Mapped, mapped_column
 
 from app.models.base import Base
 
@@ -61,6 +61,7 @@ class Pipeline(Base):
     started_at: Mapped[datetime | None] = mapped_column(nullable=True)
     finished_at: Mapped[datetime | None] = mapped_column(nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    status_changed_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
     actor: Mapped[str | None] = mapped_column(String(255), nullable=True)
 
@@ -83,3 +84,11 @@ class Pipeline(Base):
 
     def __repr__(self):
         return f"<Pipeline(id={self.id}, status='{self.status.name}', app_id='{self.app_id}')>"
+
+
+@sqlalchemy.event.listens_for(Pipeline.status, "set")
+def _record_status_change(
+    target: Pipeline, value: PipelineStatus, oldvalue: Any, initiator: Any
+) -> None:
+    if oldvalue is not NO_VALUE and value != oldvalue:
+        target.status_changed_at = datetime.now(UTC)

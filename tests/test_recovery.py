@@ -175,6 +175,63 @@ async def test_committed_stable_pipeline_expires_after_a_week_unless_in_review(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("in_publishing_for", "job_status", "want"),
+    [
+        (timedelta(hours=1), JobStatus.STARTED, PipelineStatus.PUBLISHING),
+        (timedelta(hours=49), JobStatus.STARTED, PipelineStatus.EXPIRED),
+        (timedelta(hours=49), JobStatus.ENDED, PipelineStatus.PUBLISHED),
+    ],
+)
+async def test_publishing_expiry_counts_from_transition_after_job_check(
+    db_session_maker, env, in_publishing_for, job_status, want
+):
+    now = datetime.now(UTC)
+    pipeline = make_pipeline(
+        status=PipelineStatus.PUBLISHING,
+        created_at=now - timedelta(days=3),
+        status_changed_at=now - in_publishing_for,
+        build_id=50,
+        commit_job_id=10,
+        publish_job_id=20,
+        update_repo_job_id=30,
+    )
+    await add(db_session_maker, pipeline)
+    env["flat_manager"].get_job.return_value = {
+        "id": 30,
+        "kind": JobKind.UPDATE_REPO,
+        "status": job_status,
+    }
+
+    counts = await recovery.recover_stale()
+
+    assert counts["expired"] == 0
+    assert deferred_tasks(env["deferred"]) == ["app.tasks.recover_pipeline"]
+    with patch("app.pipelines.build.BuildPipeline.handle_publication", AsyncMock()):
+        await recovery.recover_pipeline(pipeline.id)
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, pipeline.id)).status == want
+
+
+@pytest.mark.asyncio
+async def test_transition_restarts_the_expiry_clock(db_session_maker, env):
+    pipeline = make_pipeline(
+        status=PipelineStatus.RUNNING,
+        created_at=datetime.now(UTC) - timedelta(days=3),
+    )
+    await add(db_session_maker, pipeline)
+    async with db_session_maker() as db:
+        (await db.get(Pipeline, pipeline.id)).status = PipelineStatus.SUCCEEDED
+        await db.commit()
+
+    counts = await recovery.recover_stale()
+
+    assert counts["expired"] == 0
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, pipeline.id)).status == PipelineStatus.SUCCEEDED
+
+
+@pytest.mark.asyncio
 async def test_recover_pipeline_commits_pipeline_whose_commit_job_ended(
     db_session_maker, env
 ):

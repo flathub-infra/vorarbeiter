@@ -52,6 +52,7 @@ async def recover_stale() -> dict[str, int]:
     reprocheck_cutoff = now - REPROCHECK_TIMEOUT - BUILD_TIMEOUT_SAFETY_MARGIN
     workflow_id = Pipeline.params["workflow_id"].as_string()
     settled_at = func.coalesce(Pipeline.finished_at, Pipeline.created_at)
+    entered_at = func.coalesce(Pipeline.status_changed_at, Pipeline.created_at)
     started_at = func.coalesce(Pipeline.started_at, Pipeline.created_at)
     published_repo = Pipeline.flat_manager_repo.in_(PUBLISHED_REPOS)
 
@@ -62,7 +63,7 @@ async def recover_stale() -> dict[str, int]:
                 update(Pipeline)
                 .where(
                     or_(
-                        (Pipeline.created_at < now - STALE_PIPELINE_TIMEOUT)
+                        (entered_at < now - STALE_PIPELINE_TIMEOUT)
                         & or_(
                             Pipeline.status == PipelineStatus.PENDING,
                             (Pipeline.status == PipelineStatus.SUCCEEDED)
@@ -70,8 +71,6 @@ async def recover_stale() -> dict[str, int]:
                                 workflow_id.is_(None),
                                 workflow_id != "reprocheck.yml",
                             ),
-                            (Pipeline.status == PipelineStatus.PUBLISHING)
-                            & Pipeline.update_repo_job_id.isnot(None),
                         ),
                         (Pipeline.status == PipelineStatus.COMMITTED)
                         & published_repo
@@ -126,10 +125,11 @@ async def recover_stale() -> dict[str, int]:
                                     Pipeline.publish_job_id.isnot(None)
                                     | Pipeline.build_id.isnot(None)
                                 ),
-                                (Pipeline.status == PipelineStatus.PUBLISHING)
-                                & Pipeline.update_repo_job_id.isnot(None),
                             ),
                         ),
+                        (Pipeline.status == PipelineStatus.PUBLISHING)
+                        & Pipeline.update_repo_job_id.isnot(None)
+                        & (entered_at < gap_cutoff),
                         (Pipeline.status == PipelineStatus.PUBLISHING)
                         & Pipeline.update_repo_job_id.is_(None)
                         & published_repo,

@@ -100,9 +100,7 @@ class JobMonitor:
         ):
             if await self._attempt_update_repo_recovery(pipeline):
                 updated = True
-            elif pipeline.created_at and pipeline.created_at < datetime.now(
-                tz=UTC
-            ) - timedelta(hours=48):
+            elif self._publishing_timed_out(pipeline):
                 pipeline.status = PipelineStatus.FAILED
                 logger.warning(
                     "Recovery window expired, marking pipeline as FAILED",
@@ -579,7 +577,22 @@ class JobMonitor:
                 update_repo_job_id=pipeline.update_repo_job_id,
                 job_status=job_status.name,
             )
-            return False
+            if not self._publishing_timed_out(pipeline):
+                return False
+            pipeline.status = PipelineStatus.EXPIRED
+            logger.warning(
+                "Update-repo job did not finish in time, expiring pipeline",
+                pipeline_id=str(pipeline.id),
+                update_repo_job_id=pipeline.update_repo_job_id,
+            )
+            return True
+
+    def _publishing_timed_out(self, pipeline: Pipeline) -> bool:
+        entered_at = pipeline.status_changed_at or pipeline.created_at
+        return (
+            entered_at is not None
+            and self._as_utc(entered_at) < datetime.now(tz=UTC) - STALE_PIPELINE_TIMEOUT
+        )
 
     async def _attempt_update_repo_recovery(self, pipeline: Pipeline) -> bool:
         if not self.db:

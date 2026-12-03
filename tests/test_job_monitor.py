@@ -550,7 +550,6 @@ async def test_check_jobs_expires_untracked_stale_pipelines(
         (PipelineStatus.SUCCEEDED, stale, "runtimecache.yml", None): (
             PipelineStatus.EXPIRED
         ),
-        (PipelineStatus.PUBLISHING, stale, None, 7): PipelineStatus.EXPIRED,
         (PipelineStatus.SUCCEEDED, stale, "reprocheck.yml", None): (
             PipelineStatus.SUCCEEDED
         ),
