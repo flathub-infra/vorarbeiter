@@ -174,3 +174,20 @@ async def test_process_update_repo_job_still_running_does_not_call_handle_public
         # Verify BuildPipeline.handle_publication was NOT called
         mock_build_pipeline_class.assert_not_called()
         mock_build_pipeline.handle_publication.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_handle_publication_records_reprocheck_before_dispatch(
+    stable_pipeline_publishing,
+):
+    from app.pipelines.build import BuildPipeline
+
+    reprocheck = Pipeline(id=uuid.uuid4())
+    build = BuildPipeline()
+    build.create_pipeline = AsyncMock(return_value=reprocheck)
+    build.start_pipeline = AsyncMock(return_value=reprocheck)
+
+    await build.handle_publication(stable_pipeline_publishing)
+    await build.handle_publication(stable_pipeline_publishing)
+
+    build.start_pipeline.assert_awaited_once_with(reprocheck.id)

@@ -1532,6 +1532,7 @@ class BuildPipeline:
                 app_id=pipeline.app_id,
                 params=reprocheck_params,
             )
+            pipeline.repro_pipeline_id = reprocheck_pipeline.id
 
             reprocheck_pipeline = await self.start_pipeline(reprocheck_pipeline.id)
 
