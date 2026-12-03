@@ -244,6 +244,43 @@ async def test_handle_build_state_failed_creates_validation_issue(
 
 
 @pytest.mark.asyncio
+async def test_handle_build_state_publish_failed_creates_job_issue(publishing_service):
+    pipeline = Pipeline(
+        id=uuid.uuid4(),
+        app_id="org.test.App",
+        status=PipelineStatus.COMMITTED,
+        build_id=123,
+        publish_job_id=77,
+        flat_manager_repo="stable",
+        params={"repo": "flathub/org.test.App"},
+    )
+    build_info = {"build": {"published_state": 3, "repo_state": 2}, "checks": []}
+    result = PublishResult()
+    now = datetime.now(UTC)
+    flat_manager = AsyncMock()
+    flat_manager.get_job.return_value = {"id": 77, "log": "publish exploded"}
+    notifier = AsyncMock()
+
+    with (
+        patch(
+            "app.services.job_monitor.get_flat_manager_client",
+            return_value=flat_manager,
+        ),
+        patch("app.services.github_notifier.GitHubNotifier", return_value=notifier),
+        patch.object(publishing_service.flat_manager, "publish") as publish,
+    ):
+        await publishing_service._handle_build_state(pipeline, build_info, result, now)
+
+    publish.assert_not_called()
+    assert pipeline.status == PipelineStatus.FAILED
+    assert pipeline.finished_at == now
+    assert "published_state FAILED" in result.errors[0]["error"]
+    notifier.create_stable_job_failure_issue.assert_awaited_once_with(
+        pipeline, "publish", 77, {"id": 77, "log": "publish exploded"}
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_validation_failure_issue_swallowed(publishing_service):
     pipeline = Pipeline(
         id=uuid.uuid4(),

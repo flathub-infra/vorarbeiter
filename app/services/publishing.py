@@ -1,5 +1,5 @@
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, cast
 
 import httpx2 as httpx
 import structlog
@@ -11,6 +11,7 @@ from app.models import Pipeline, PipelineStatus
 from app.services.task_queue import defer
 from app.utils.flat_manager import (
     CheckStatus,
+    JobResponse,
     PublishedState,
     RepoState,
     get_flat_manager_client,
@@ -294,6 +295,30 @@ class PublishingService:
                 "Pipeline is already being published, skipping",
                 pipeline_id=str(pipeline.id),
                 build_id=pipeline.build_id,
+            )
+            return
+
+        if published_state == PublishedState.FAILED:
+            logger.warning(
+                "Pipeline failed to publish in flat-manager",
+                pipeline_id=str(pipeline.id),
+                build_id=pipeline.build_id,
+                published_state_reason=build_data.get("published_state_reason"),
+            )
+            pipeline.finished_at = now
+            if pipeline.publish_job_id is None:
+                pipeline.status = PipelineStatus.FAILED
+            else:
+                from app.services.job_monitor import JobMonitor
+
+                await JobMonitor()._handle_broken_flat_manager_job(
+                    pipeline, "publish", pipeline.publish_job_id, cast(JobResponse, {})
+                )
+            result.errors.append(
+                {
+                    "pipeline_id": str(pipeline.id),
+                    "error": "Build failed in flat-manager: published_state FAILED",
+                }
             )
             return
 
