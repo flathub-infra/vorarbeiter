@@ -104,6 +104,20 @@ class InviteService:
                 comment_author=comment_author,
             )
             response = await client.request(
+                "get",
+                f"https://api.github.com/repos/{repo}/collaborators/{user}/permission",
+                context={"repo": repo, "user": user},
+                raise_for_status=False,
+            )
+            if (
+                response
+                and response.status_code == 200
+                and response.json().get("permission") in ("admin", "write")
+            ):
+                results.append(f"- ℹ️ @{user}: already has access")
+                continue
+
+            response = await client.request(
                 "put",
                 f"https://api.github.com/repos/{repo}/collaborators/{user}",
                 content=json.dumps({"permission": "push"}),
@@ -114,7 +128,7 @@ class InviteService:
             if status == 201:
                 results.append(f"- ✅ @{user}: invitation sent")
             elif status == 204:
-                results.append(f"- ℹ️ @{user}: already has access")
+                results.append(f"- ✅ @{user}: added")
             else:
                 logger.error(
                     "Failed to invite collaborator", repo=repo, user=user, status=status

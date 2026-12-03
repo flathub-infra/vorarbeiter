@@ -44,13 +44,13 @@ async def _run(
     authorized=True,
     repo_response=None,
     appid="org.example.App",
-    put_responses=(),
+    user_responses=(),
 ):
     client = AsyncMock()
     client.request = AsyncMock(
         side_effect=[
             repo_response or _response(200, {"default_branch": "master"}),
-            *put_responses,
+            *user_responses,
         ]
     )
     post_comment = AsyncMock()
@@ -116,15 +116,24 @@ class TestInviteService:
     @pytest.mark.asyncio
     async def test_reports_result_per_user(self):
         puts, comments = await _run(
-            "/invite repo=org.example.App @alice @bob @carol",
-            put_responses=[_response(201), _response(204), _response(404)],
+            "/invite repo=org.example.App @alice @bob @carol @dave",
+            user_responses=[
+                _response(200, {"permission": "read"}),
+                _response(201),
+                _response(200, {"permission": "write"}),
+                _response(404),
+                _response(204),
+                _response(200, {"permission": "none"}),
+                _response(404),
+            ],
         )
         assert [c.args[1] for c in puts] == [
             f"https://api.github.com/repos/flathub/org.example.App/collaborators/{u}"
-            for u in ("alice", "bob", "carol")
+            for u in ("alice", "carol", "dave")
         ]
         assert len(comments) == 1
-        assert "✅ @alice" in comments[0]
-        assert "ℹ️ @bob" in comments[0]
-        assert "❌ @carol" in comments[0]
+        assert "✅ @alice: invitation sent" in comments[0]
+        assert "ℹ️ @bob: already has access" in comments[0]
+        assert "✅ @carol: added" in comments[0]
+        assert "❌ @dave" in comments[0]
         assert "cc @flathub/reviewers" in comments[0]
