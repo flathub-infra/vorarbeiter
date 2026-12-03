@@ -89,15 +89,18 @@ async def test_debounce_task_reschedules_when_refresh_moved_start_after(
 
 
 @pytest.mark.asyncio
-async def test_debounce_task_starts_due_pipeline(db_session_maker, connector):
+async def test_debounce_task_hands_due_pipeline_to_start_pending(
+    db_session_maker, connector
+):
     pipeline_id = await add_pending(db_session_maker, datetime.now(UTC).timestamp() - 1)
     build = BuildPipeline()
     build.start_pipeline = AsyncMock()
 
     await build.start_debounced_build(pipeline_id)
 
-    build.start_pipeline.assert_awaited_once_with(pipeline_id)
-    assert not connector.jobs
+    build.start_pipeline.assert_not_awaited()
+    (job,) = jobs(connector, "app.tasks.start_pending_builds")
+    assert job["lock"] == "start-pending"
 
 
 @pytest.mark.asyncio

@@ -565,9 +565,6 @@ class BuildPipeline:
                     f"Pipeline {pipeline_id} is waiting for the PR build debounce"
                 )
 
-            pipeline.status = PipelineStatus.RUNNING
-            pipeline.started_at = datetime.now(tz=UTC)
-
             params = dict(pipeline.params or {})
             stored_build_type = params.get("build_type")
             flat_manager_repo = pipeline.flat_manager_repo
@@ -577,6 +574,18 @@ class BuildPipeline:
                 )
             else:
                 build_type = str(stored_build_type)
+            if (
+                flat_manager_repo == "test"
+                and self.is_spot_build_type(build_type)
+                and settings.max_concurrent_builds > 0
+            ):
+                await advisory_xact_lock(db, "spot-capacity")
+                if not await self._can_start_test_spot_build(db):
+                    return pipeline
+
+            pipeline.status = PipelineStatus.RUNNING
+            pipeline.started_at = datetime.now(tz=UTC)
+
             if flat_manager_repo in ["stable", "beta"]:
                 await self._supersede_conflicting_pipelines(
                     db, pipeline, flat_manager_repo
@@ -672,9 +681,7 @@ class BuildPipeline:
             await db.commit()
             return pipeline
 
-    async def start_pending_builds(
-        self, pipeline_id: uuid.UUID | None = None
-    ) -> list[uuid.UUID]:
+    async def start_pending_builds(self) -> list[uuid.UUID]:
         now = datetime.now(UTC).timestamp()
         query = (
             select(Pipeline.id, Pipeline.params["build_type"].as_string())
@@ -692,8 +699,6 @@ class BuildPipeline:
             )
             .order_by(Pipeline.created_at, Pipeline.id)
         )
-        if pipeline_id is not None:
-            query = query.where(Pipeline.id == pipeline_id)
         async with get_db() as db:
             remaining_capacity = None
             if settings.max_concurrent_builds > 0:
@@ -711,6 +716,8 @@ class BuildPipeline:
                 continue
             try:
                 started_pipeline = await self.start_pipeline(pending_pipeline_id)
+                if started_pipeline.status != PipelineStatus.RUNNING:
+                    continue
                 started_pipeline_ids.append(started_pipeline.id)
                 if is_spot and remaining_capacity is not None:
                     remaining_capacity -= 1
@@ -743,7 +750,7 @@ class BuildPipeline:
                     pipeline_id=str(pipeline_id),
                 )
                 return
-        await self.start_pending_builds(pipeline_id)
+            await defer_start_pending(db)
 
     async def handle_metadata_callback(
         self,

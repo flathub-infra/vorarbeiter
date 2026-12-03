@@ -719,6 +719,7 @@ async def test_start_pipeline_stores_hardcoded_build_type():
     with (
         patch("app.pipelines.build.get_db") as mock_get_db,
         patch("httpx2.AsyncClient") as mock_httpx_client,
+        patch("app.pipelines.build.settings.max_concurrent_builds", 0),
     ):
         mock_get_db.return_value.__aenter__.return_value = mock_db_session
         mock_httpx_client.return_value = mock_httpx_instance
@@ -760,6 +761,7 @@ async def test_start_pipeline_stores_parameter_build_type():
     with (
         patch("app.pipelines.build.get_db") as mock_get_db,
         patch("httpx2.AsyncClient") as mock_httpx_client,
+        patch("app.pipelines.build.settings.max_concurrent_builds", 0),
         patch("app.pipelines.build.get_app_p90_build_time") as mock_p90,
     ):
         mock_p90.return_value = None
@@ -804,6 +806,7 @@ async def test_start_pipeline_reuses_stored_metadata():
     with (
         patch("app.pipelines.build.get_db") as mock_get_db,
         patch("httpx2.AsyncClient") as mock_httpx_client,
+        patch("app.pipelines.build.settings.max_concurrent_builds", 0),
         patch("app.pipelines.build.determine_build_type") as mock_determine,
         patch("app.pipelines.build.get_flat_manager_repo") as mock_repo_lookup,
     ):
@@ -821,6 +824,7 @@ async def test_start_pipeline_reuses_stored_metadata():
 
 
 @pytest.mark.asyncio
+@patch("app.pipelines.build.settings.max_concurrent_builds", 0)
 @patch("app.pipelines.build.get_app_p90_build_time")
 @patch("app.pipelines.build.get_db")
 @patch("httpx2.AsyncClient")
@@ -2888,6 +2892,41 @@ async def test_debounced_replacement_order_keeps_newer_request(db_session_maker)
 
 
 @pytest.mark.asyncio
+async def test_start_pipeline_leaves_spot_build_pending_at_capacity(
+    db_session_maker,
+):
+    running = Pipeline(
+        app_id="org.example.running",
+        params={"ref": "refs/pull/1/head", "build_type": "large"},
+        status=PipelineStatus.RUNNING,
+        flat_manager_repo="test",
+        provider_data={},
+    )
+    pending = Pipeline(
+        app_id="org.example.pending",
+        params={"ref": "refs/pull/2/head", "build_type": "medium"},
+        status=PipelineStatus.PENDING,
+        flat_manager_repo="test",
+        provider_data={},
+    )
+    async with db_session_maker() as db:
+        db.add_all([running, pending])
+        await db.commit()
+
+    build_pipeline = BuildPipeline()
+    build_pipeline.flat_manager = MagicMock(create_build=AsyncMock())
+    build_pipeline.provider = AsyncMock(spec=GitHubActionsService)
+    with patch("app.pipelines.build.settings.max_concurrent_builds", 1):
+        started = await build_pipeline.start_pipeline(pending.id)
+
+    assert started.status == PipelineStatus.PENDING
+    build_pipeline.flat_manager.create_build.assert_not_awaited()
+    build_pipeline.provider.dispatch.assert_not_awaited()
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, pending.id)).status == PipelineStatus.PENDING
+
+
+@pytest.mark.asyncio
 async def test_start_pending_builds_starts_default_at_zero_spot_capacity(
     db_session_maker,
 ):
@@ -3060,6 +3099,7 @@ async def test_start_pending_builds_handles_non_value_error():
 
     started_pipeline_2 = MagicMock(spec=Pipeline)
     started_pipeline_2.id = pending_id_2
+    started_pipeline_2.status = PipelineStatus.RUNNING
 
     build_pipeline = BuildPipeline()
     build_pipeline.start_pipeline = AsyncMock(
