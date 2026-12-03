@@ -128,6 +128,13 @@ class PublishingService:
         self, pipelines: list[Pipeline], result: PublishResult
     ) -> None:
         for pipeline in pipelines:
+            if pipeline.build_id and await self._publication_started(pipeline):
+                logger.info(
+                    "Not superseding pipeline whose publication started",
+                    pipeline_id=str(pipeline.id),
+                    build_id=pipeline.build_id,
+                )
+                continue
             if pipeline.status != PipelineStatus.SUPERSEDED:
                 pipeline.status = PipelineStatus.SUPERSEDED
                 logger.info(
@@ -142,6 +149,19 @@ class PublishingService:
 
             if pipeline.build_id:
                 await self._purge_build(pipeline.build_id, str(pipeline.id))
+
+    async def _publication_started(self, pipeline: Pipeline) -> bool:
+        try:
+            build_info = await self._get_build_info(pipeline)
+        except (httpx.HTTPError, ValueError):
+            return True
+        assert build_info is not None
+        build_data = build_info["build"]
+        self._update_job_ids(pipeline, build_data)
+        return PublishedState(build_data["published_state"]) in (
+            PublishedState.PUBLISHING,
+            PublishedState.PUBLISHED,
+        )
 
     async def _purge_build(self, build_id: int, pipeline_id: str) -> None:
         try:

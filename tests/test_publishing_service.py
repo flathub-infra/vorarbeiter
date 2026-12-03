@@ -50,16 +50,36 @@ def mock_pipelines():
 
 
 @pytest.mark.asyncio
-async def test_handle_superseded_pipelines(publishing_service, mock_pipelines):
+@pytest.mark.parametrize(
+    ("published_state", "superseded"), [(0, True), (1, False), (2, False)]
+)
+async def test_handle_superseded_pipelines(
+    publishing_service, mock_pipelines, published_state, superseded
+):
     result = PublishResult()
     duplicates = mock_pipelines[1:2]
+    info = {
+        "build": {
+            "published_state": published_state,
+            "repo_state": 2,
+            "publish_job_id": 9,
+        }
+    }
 
-    with patch.object(publishing_service.flat_manager, "purge") as mock_purge:
+    with (
+        patch.object(
+            publishing_service.flat_manager,
+            "get_build_info",
+            AsyncMock(return_value=info),
+        ),
+        patch.object(publishing_service.flat_manager, "purge") as mock_purge,
+    ):
         await publishing_service._handle_superseded_pipelines(duplicates, result)
 
-        assert len(result.superseded) == 1
-        assert duplicates[0].status == PipelineStatus.SUPERSEDED
-        mock_purge.assert_called_once_with(2)
+    assert result.superseded == ([str(duplicates[0].id)] if superseded else [])
+    assert (duplicates[0].status == PipelineStatus.SUPERSEDED) is superseded
+    assert mock_purge.called is superseded
+    assert duplicates[0].publish_job_id == 9
 
 
 @pytest.mark.asyncio
@@ -69,7 +89,14 @@ async def test_handle_superseded_pipelines_purge_error(
     result = PublishResult()
     duplicates = mock_pipelines[1:2]
 
-    with patch.object(publishing_service.flat_manager, "purge") as mock_purge:
+    with (
+        patch.object(
+            publishing_service.flat_manager,
+            "get_build_info",
+            AsyncMock(return_value={"build": {"published_state": 0, "repo_state": 2}}),
+        ),
+        patch.object(publishing_service.flat_manager, "purge") as mock_purge,
+    ):
         mock_purge.side_effect = httpx.HTTPStatusError(
             "Error",
             request=MagicMock(),
