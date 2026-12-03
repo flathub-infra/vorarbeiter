@@ -1793,12 +1793,17 @@ async def create_pipeline(event: WebhookEvent) -> uuid.UUID | None:
             ] = []
 
             async with get_db() as db:
-                query = select(Pipeline).where(
-                    Pipeline.status.in_(
-                        [PipelineStatus.PENDING, PipelineStatus.RUNNING]
-                    ),
-                    Pipeline.params["repo"].as_string() == repo,
-                    Pipeline.params["ref"].as_string() == pr_ref,
+                query = (
+                    select(Pipeline)
+                    .where(
+                        Pipeline.status.in_(
+                            [PipelineStatus.PENDING, PipelineStatus.RUNNING]
+                        ),
+                        Pipeline.params["repo"].as_string() == repo,
+                        Pipeline.params["ref"].as_string() == pr_ref,
+                    )
+                    .order_by(Pipeline.id)
+                    .with_for_update()
                 )
                 result = await db.execute(query)
                 active_pipelines = list(result.scalars().all())
