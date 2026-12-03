@@ -110,6 +110,51 @@ async def test_repeated_status_callback_does_not_defer_again(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "status",
+    [PipelineStatus.FAILED, PipelineStatus.COMMITTED, PipelineStatus.PUBLISHING],
+)
+async def test_late_status_callback_keeps_final_status(
+    db_session_maker, connector, flat_manager, notifier, status
+):
+    pipeline_id = await add_pipeline(db_session_maker, status=status)
+
+    with pytest.raises(ValueError, match="Pipeline status already finalized"):
+        await status_callback(pipeline_id)
+
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, pipeline_id)).status == status
+    assert jobs(connector, "app.tasks.build_finished") == []
+
+
+@pytest.mark.asyncio
+async def test_status_callback_loses_race_to_concurrent_commit(
+    db_session_maker, connector, flat_manager, notifier
+):
+    pipeline_id = await add_pipeline(db_session_maker)
+
+    async def commit_concurrently(provider_data):
+        async with db_session_maker() as db:
+            (await db.get(Pipeline, pipeline_id)).status = PipelineStatus.COMMITTED
+            await db.commit()
+        return False
+
+    with (
+        patch(
+            "app.services.github_actions.GitHubActionsService.check_run_was_cancelled",
+            AsyncMock(side_effect=commit_concurrently),
+        ),
+        pytest.raises(ValueError, match="Pipeline status already finalized"),
+    ):
+        await BuildPipeline().handle_status_callback(pipeline_id, {"status": "failure"})
+
+    async with db_session_maker() as db:
+        pipeline = await db.get(Pipeline, pipeline_id)
+        assert pipeline.status == PipelineStatus.COMMITTED
+        assert pipeline.finished_at is None
+
+
+@pytest.mark.asyncio
 async def test_replayed_build_finished_neither_renotifies_nor_fails(
     db_session_maker, connector, flat_manager, notifier
 ):

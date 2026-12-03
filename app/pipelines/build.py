@@ -1,13 +1,14 @@
 import secrets
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 import httpx2 as httpx
 import sentry_sdk
 import structlog
 from pydantic import BaseModel
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, update
+from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
@@ -159,6 +160,9 @@ async def _validate_and_prepare_callback(
 
     if pipeline.status in [
         PipelineStatus.SUCCEEDED,
+        PipelineStatus.FAILED,
+        PipelineStatus.COMMITTED,
+        PipelineStatus.PUBLISHING,
         PipelineStatus.PUBLISHED,
         PipelineStatus.CANCELLED,
         PipelineStatus.SUPERSEDED,
@@ -1060,22 +1064,39 @@ class BuildPipeline:
 
             match status_value:
                 case "success":
-                    pipeline.status = PipelineStatus.SUCCEEDED
-                    pipeline.finished_at = datetime.now(tz=UTC)
+                    status = PipelineStatus.SUCCEEDED
                 case "failure":
                     if infrastructure_cancellation:
                         logger.info(
                             "Build reclassified from failed to cancelled",
                             pipeline_id=str(pipeline_id),
                         )
-                        pipeline.status = PipelineStatus.CANCELLED
+                        status = PipelineStatus.CANCELLED
                         status_value = "cancelled"
                     else:
-                        pipeline.status = PipelineStatus.FAILED
-                    pipeline.finished_at = datetime.now(tz=UTC)
+                        status = PipelineStatus.FAILED
                 case "cancelled":
-                    pipeline.status = PipelineStatus.CANCELLED
-                    pipeline.finished_at = datetime.now(tz=UTC)
+                    status = PipelineStatus.CANCELLED
+
+            finished_at = datetime.now(tz=UTC)
+            claimed = cast(
+                CursorResult[Any],
+                await db.execute(
+                    update(Pipeline)
+                    .where(
+                        Pipeline.id == pipeline_id,
+                        Pipeline.status.in_(
+                            [PipelineStatus.PENDING, PipelineStatus.RUNNING]
+                        ),
+                    )
+                    .values(status=status, finished_at=finished_at)
+                    .execution_options(synchronize_session=False)
+                ),
+            )
+            if claimed.rowcount == 0:
+                raise ValueError("Pipeline status already finalized")
+            pipeline.status = status
+            pipeline.finished_at = finished_at
 
             if pipeline.params.get("workflow_id") != "reprocheck.yml" and (
                 pipeline.status == PipelineStatus.FAILED or infrastructure_cancellation

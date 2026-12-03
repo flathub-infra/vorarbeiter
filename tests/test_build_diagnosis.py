@@ -148,9 +148,12 @@ async def test_repeated_callback_defers_none(db_session_maker, connector):
     build = BuildPipeline()
     build.start_pending_builds = AsyncMock(return_value=[])
 
-    with patch(
-        "app.services.github_actions.GitHubActionsService.check_run_was_cancelled",
-        AsyncMock(return_value=False),
+    with (
+        patch(
+            "app.services.github_actions.GitHubActionsService.check_run_was_cancelled",
+            AsyncMock(return_value=False),
+        ),
+        pytest.raises(ValueError, match="Pipeline status already finalized"),
     ):
         await build.handle_status_callback(pipeline_id, {"status": "failure"})
 
