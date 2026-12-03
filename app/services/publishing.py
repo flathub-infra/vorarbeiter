@@ -80,6 +80,7 @@ class PublishingService:
                     Pipeline.app_id == app_id,
                     Pipeline.flat_manager_repo == flat_manager_repo,
                 )
+                .order_by(Pipeline.id)
                 .with_for_update()
             )
             group = list((await db.execute(query)).scalars())
