@@ -233,9 +233,6 @@ async def test_start_pipeline_branch_mapping(
 
     await build_pipeline.start_pipeline(pipeline_id)
 
-    mock_db_session.get.assert_called_once_with(
-        Pipeline, pipeline_id, with_for_update=True
-    )
     assert mock_pipeline.status == PipelineStatus.RUNNING
     assert mock_pipeline.started_at is not None
 
@@ -2408,6 +2405,7 @@ async def test_supersedes_running_pipeline_on_start():
         params={"ref": "refs/heads/master"},
         status=PipelineStatus.PENDING,
         provider_data={},
+        created_at=datetime.now(UTC),
         callback_token=str(uuid.uuid4()),
     )
 
@@ -2551,6 +2549,7 @@ async def test_supersedes_pending_pipeline_without_build_id():
         params={"ref": "refs/heads/beta"},
         status=PipelineStatus.PENDING,
         provider_data={},
+        created_at=datetime.now(UTC),
         callback_token=str(uuid.uuid4()),
     )
 
@@ -2594,6 +2593,44 @@ async def test_supersedes_pending_pipeline_without_build_id():
 
     assert old_pipeline.status == PipelineStatus.SUPERSEDED
     mock_flat_manager.purge.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_starting_older_pipeline_keeps_newer_running(db_session_maker):
+    now = datetime.now(UTC)
+    older = Pipeline(
+        app_id="org.example.app",
+        params={"ref": "refs/heads/master", "build_type": "default"},
+        status=PipelineStatus.PENDING,
+        flat_manager_repo="stable",
+        provider_data={},
+        created_at=now - timedelta(minutes=5),
+    )
+    newer = Pipeline(
+        app_id="org.example.app",
+        params={"ref": "refs/heads/master", "build_type": "default"},
+        status=PipelineStatus.RUNNING,
+        flat_manager_repo="stable",
+        provider_data={},
+        created_at=now,
+    )
+    async with db_session_maker() as db:
+        db.add_all([older, newer])
+        await db.commit()
+
+    build_pipeline = BuildPipeline()
+    build_pipeline.provider = AsyncMock(spec=GitHubActionsService)
+    build_pipeline.provider.dispatch.return_value = {}
+    build_pipeline.flat_manager = MagicMock()
+    build_pipeline.flat_manager.create_build = AsyncMock(return_value={"id": 1})
+    build_pipeline.flat_manager.create_token_subset = AsyncMock(return_value="t")
+    with patch("app.pipelines.build.cancel_pipeline", new_callable=AsyncMock) as cancel:
+        await build_pipeline.start_pipeline(older.id)
+
+    cancel.assert_not_awaited()
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, older.id)).status == PipelineStatus.RUNNING
+        assert (await db.get(Pipeline, newer.id)).status == PipelineStatus.RUNNING
 
 
 @pytest.mark.asyncio

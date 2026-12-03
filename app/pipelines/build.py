@@ -1,3 +1,4 @@
+import hashlib
 import secrets
 import uuid
 from datetime import UTC, datetime
@@ -128,6 +129,13 @@ async def defer_start_pending(db: AsyncSession | None = None) -> None:
             await defer_start_pending(own)
         return
     await defer(db, START_PENDING_TASK, lock="start-pending")
+
+
+async def advisory_xact_lock(db: AsyncSession, name: str) -> None:
+    if db.get_bind().dialect.name == "sqlite":
+        return
+    key = int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big", signed=True)
+    await db.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
 
 
 def _is_already_committed(response: httpx.Response) -> bool:
@@ -509,6 +517,7 @@ class BuildPipeline:
                 Pipeline.app_id == pipeline.app_id,
                 Pipeline.status.in_([PipelineStatus.RUNNING, PipelineStatus.PENDING]),
                 Pipeline.id != pipeline.id,
+                Pipeline.created_at < pipeline.created_at,
             )
 
             if flat_manager_repo not in ["stable", "beta"]:
@@ -538,9 +547,15 @@ class BuildPipeline:
         pipeline_id: uuid.UUID,
     ) -> Pipeline:
         async with get_db() as db:
-            pipeline = await db.get(Pipeline, pipeline_id, with_for_update=True)
+            pipeline = await db.get(Pipeline, pipeline_id)
             if not pipeline:
                 raise ValueError(f"Pipeline {pipeline_id} not found")
+            repo = pipeline.flat_manager_repo or get_flat_manager_repo(
+                (pipeline.params or {}).get("ref")
+            )
+            if repo in ["stable", "beta"]:
+                await advisory_xact_lock(db, f"start-pipeline:{pipeline.app_id}:{repo}")
+            await db.refresh(pipeline, with_for_update=True)
 
             if pipeline.status != PipelineStatus.PENDING:
                 raise ValueError(f"Pipeline {pipeline_id} is not in PENDING state")
