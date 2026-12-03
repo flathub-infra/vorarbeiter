@@ -381,18 +381,14 @@ class PublishingService:
             await self._try_publish_build(pipeline, result, now)
             return
 
-        logger.warning(
-            "Pipeline has unexpected flat-manager repo_state, skipping publish",
-            pipeline_id=str(pipeline.id),
-            build_id=pipeline.build_id,
-            repo_state=repo_state,
-        )
-        result.errors.append(
-            {
-                "pipeline_id": str(pipeline.id),
-                "error": f"Unexpected flat-manager repo_state: {repo_state}",
-            }
-        )
+        if repo_state in [RepoState.PURGING, RepoState.PURGED]:
+            logger.warning(
+                "Pipeline build was purged in flat-manager, expiring it",
+                pipeline_id=str(pipeline.id),
+                build_id=pipeline.build_id,
+                repo_state=repo_state,
+            )
+            pipeline.status = PipelineStatus.EXPIRED
 
     async def _try_publish_build(
         self, pipeline: Pipeline, result: PublishResult, now: datetime

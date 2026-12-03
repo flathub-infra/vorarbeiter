@@ -143,6 +143,38 @@ async def test_committed_stable_pipeline_without_publish_job_defers_publish(
 
 
 @pytest.mark.asyncio
+async def test_committed_stable_pipeline_expires_after_a_week_unless_in_review(
+    db_session_maker, env
+):
+    week_old = datetime.now(UTC) - timedelta(days=8)
+    abandoned = make_pipeline(app_id="org.test.Abandoned", created_at=week_old)
+    in_review = make_pipeline(
+        app_id="org.test.Review", created_at=week_old, review_required=True
+    )
+    test_repo = make_pipeline(
+        app_id="org.test.Test", created_at=week_old, flat_manager_repo="test"
+    )
+    recent = make_pipeline(
+        app_id="org.test.Recent", created_at=datetime.now(UTC) - timedelta(days=6)
+    )
+    await add(db_session_maker, abandoned, in_review, test_repo, recent)
+
+    counts = await recovery.recover_stale()
+
+    assert counts["expired"] == 1
+    async with db_session_maker() as db:
+        statuses = {
+            row.app_id: row.status for row in (await db.scalars(select(Pipeline)))
+        }
+    assert statuses == {
+        "org.test.Abandoned": PipelineStatus.EXPIRED,
+        "org.test.Review": PipelineStatus.COMMITTED,
+        "org.test.Test": PipelineStatus.COMMITTED,
+        "org.test.Recent": PipelineStatus.COMMITTED,
+    }
+
+
+@pytest.mark.asyncio
 async def test_recover_pipeline_commits_pipeline_whose_commit_job_ended(
     db_session_maker, env
 ):

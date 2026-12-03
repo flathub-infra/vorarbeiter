@@ -402,6 +402,29 @@ async def test_handle_build_state_processing(publishing_service):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("repo_state", [4, 5])
+async def test_handle_build_state_purged_expires(publishing_service, repo_state):
+    pipeline = Pipeline(
+        id=uuid.uuid4(),
+        status=PipelineStatus.COMMITTED,
+        build_id=123,
+        params={},
+    )
+    build_info = {
+        "build": {"published_state": 0, "repo_state": repo_state},
+        "checks": [],
+    }
+
+    with patch.object(publishing_service.flat_manager, "publish") as publish:
+        await publishing_service._handle_build_state(
+            pipeline, build_info, PublishResult(), datetime.now(UTC)
+        )
+
+    publish.assert_not_called()
+    assert pipeline.status == PipelineStatus.EXPIRED
+
+
+@pytest.mark.asyncio
 async def test_handle_build_state_tracks_moderation_review(publishing_service):
     pipeline = Pipeline(
         id=uuid.uuid4(),

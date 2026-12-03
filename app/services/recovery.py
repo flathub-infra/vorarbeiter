@@ -27,6 +27,7 @@ INBOX_ALERT_AGE = timedelta(hours=24)
 FLAT_MANAGER_LOOKBACK = timedelta(hours=24)
 PUBLISHED_REPOS = ("stable", "beta")
 MERGE_STALE_AGE = timedelta(minutes=15)
+COMMITTED_TIMEOUT = timedelta(days=7)
 
 
 async def recover_stale() -> dict[str, int]:
@@ -60,17 +61,23 @@ async def recover_stale() -> dict[str, int]:
             await db.execute(
                 update(Pipeline)
                 .where(
-                    Pipeline.created_at < now - STALE_PIPELINE_TIMEOUT,
                     or_(
-                        Pipeline.status == PipelineStatus.PENDING,
-                        (Pipeline.status == PipelineStatus.SUCCEEDED)
+                        (Pipeline.created_at < now - STALE_PIPELINE_TIMEOUT)
                         & or_(
-                            workflow_id.is_(None),
-                            workflow_id != "reprocheck.yml",
+                            Pipeline.status == PipelineStatus.PENDING,
+                            (Pipeline.status == PipelineStatus.SUCCEEDED)
+                            & or_(
+                                workflow_id.is_(None),
+                                workflow_id != "reprocheck.yml",
+                            ),
+                            (Pipeline.status == PipelineStatus.PUBLISHING)
+                            & Pipeline.update_repo_job_id.isnot(None),
                         ),
-                        (Pipeline.status == PipelineStatus.PUBLISHING)
-                        & Pipeline.update_repo_job_id.isnot(None),
-                    ),
+                        (Pipeline.status == PipelineStatus.COMMITTED)
+                        & published_repo
+                        & Pipeline.review_required.is_(False)
+                        & (settled_at < now - COMMITTED_TIMEOUT),
+                    )
                 )
                 .values(status=PipelineStatus.EXPIRED)
             ),
