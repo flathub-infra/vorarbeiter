@@ -1139,6 +1139,69 @@ class TestMergeServiceProcess:
         )
 
     @pytest.mark.asyncio
+    async def test_dispatch_error_after_callback_keeps_finalizing(
+        self, db_session_maker
+    ):
+        service = MergeService()
+        merge_id = uuid.uuid4()
+        mock_get_db = create_realistic_get_db(db_session_maker)
+
+        async def callback_then_timeout(merge_request):
+            async with db_session_maker() as session:
+                row = await session.get(MergeRequest, merge_request.id)
+                row.status = MergeStatus.FINALIZING
+                await session.commit()
+            raise TimeoutError
+
+        with (
+            patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()),
+            patch.object(service, "_is_authorized", new=AsyncMock(return_value=True)),
+            patch.object(
+                service,
+                "_get_pr_details",
+                new=AsyncMock(return_value=_pr_details()),
+            ),
+            patch(
+                "app.services.merge.detect_appid_from_github",
+                new=AsyncMock(
+                    return_value=(
+                        "org.example.App.yml",
+                        "org.example.App",
+                        {"id": "org.example.App"},
+                    )
+                ),
+            ),
+            patch.object(
+                service, "_check_repo_exists", new=AsyncMock(return_value=False)
+            ),
+            patch.object(
+                service,
+                "_create_repo",
+                new=AsyncMock(
+                    return_value="https://github.com/flathub/org.example.App"
+                ),
+            ),
+            patch.object(
+                service,
+                "_dispatch_merge_workflow",
+                new=AsyncMock(side_effect=callback_then_timeout),
+            ),
+            patch.object(service, "_post_comment", new=AsyncMock()) as mock_comment,
+            patch.object(uuid, "uuid4", side_effect=[merge_id]),
+        ):
+            await service._process_merge(
+                comment_body=f"/merge head={'a' * 40}",
+                pr_number=123,
+                comment_author="reviewer",
+            )
+
+        async with db_session_maker() as session:
+            mr = await session.get(MergeRequest, merge_id)
+            assert mr.status == MergeStatus.FINALIZING
+            assert mr.error is None
+        mock_comment.assert_not_called()
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "error", [MERGE_ERROR_WORKFLOW_DISPATCH_FAILED, MERGE_ERROR_PUSH_TIMED_OUT]
     )
@@ -1669,6 +1732,42 @@ class TestMergeServiceFinalize:
             assert mr is not None
             assert mr.status == MergeStatus.COMPLETED
             assert mr.error is None
+
+    @pytest.mark.asyncio
+    async def test_finalize_keeps_failure_recorded_while_it_ran(self, db_session_maker):
+        service = MergeService()
+        merge_id = uuid.uuid4()
+        await self._seed(db_session_maker, merge_id)
+        mock_get_db = create_realistic_get_db(db_session_maker)
+
+        async def fail_concurrently(*args):
+            async with db_session_maker() as session:
+                row = await session.get(MergeRequest, merge_id)
+                row.status = MergeStatus.FAILED
+                row.error = "failed elsewhere"
+                await session.commit()
+            return True
+
+        with (
+            patch("app.services.merge.get_db", side_effect=lambda: mock_get_db()),
+            patch.multiple(
+                service,
+                _remove_collaborator=AsyncMock(return_value=True),
+                _set_all_branch_protections=AsyncMock(return_value=True),
+                _add_collaborators=AsyncMock(return_value=True),
+                _verify_branch_state=AsyncMock(return_value=(True, True)),
+                _set_labels=AsyncMock(return_value=True),
+                _clear_pr_metadata=AsyncMock(return_value=True),
+                _close_and_lock_pr=AsyncMock(side_effect=fail_concurrently),
+                _post_comment=AsyncMock(),
+            ),
+        ):
+            await service._finalize(self._make_ctx(merge_id), final_attempt=False)
+
+        async with db_session_maker() as session:
+            mr = await session.get(MergeRequest, merge_id)
+            assert mr.status == MergeStatus.FAILED
+            assert mr.error == "failed elsewhere"
 
     @pytest.mark.asyncio
     async def test_finalize_closes_and_locks_pr_even_with_errors(

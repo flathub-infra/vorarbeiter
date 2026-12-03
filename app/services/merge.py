@@ -410,12 +410,14 @@ class MergeService:
                 "Failed to dispatch merge workflow",
                 merge_id=str(merge_request.id),
             )
-            await self._mark_failed(
+            if await self._mark_failed(
                 merge_request.id,
                 MERGE_ERROR_WORKFLOW_DISPATCH_FAILED,
                 repo_html_url=merge_request.repo_html_url,
-            )
-            await self._post_comment(pr_number, "❌ Failed to dispatch merge workflow.")
+            ):
+                await self._post_comment(
+                    pr_number, "❌ Failed to dispatch merge workflow."
+                )
             return
 
         logger.info(
@@ -841,8 +843,8 @@ class MergeService:
             logger.info("Merge completed successfully", merge_id=str(merge_id))
 
         async with get_db() as db:
-            mr = await db.get(MergeRequest, merge_id)
-            if mr:
+            mr = await db.get(MergeRequest, merge_id, with_for_update=True)
+            if mr and mr.status == MergeStatus.FINALIZING:
                 mr.status = MergeStatus.FAILED if error_msg else MergeStatus.COMPLETED
                 mr.error = error_msg
                 mr.completed_at = datetime.now(UTC)
@@ -1306,13 +1308,15 @@ class MergeService:
         merge_id: uuid.UUID,
         error: str,
         repo_html_url: str | None = None,
-    ) -> None:
+    ) -> bool:
         async with get_db() as db:
-            mr = await db.get(MergeRequest, merge_id)
-            if mr:
-                mr.status = MergeStatus.FAILED
-                mr.error = error
-                if repo_html_url and not mr.repo_html_url:
-                    mr.repo_html_url = repo_html_url
-                mr.completed_at = datetime.now(UTC)
-                await db.commit()
+            mr = await db.get(MergeRequest, merge_id, with_for_update=True)
+            if mr is None or mr.status != MergeStatus.PUSHING:
+                return False
+            mr.status = MergeStatus.FAILED
+            mr.error = error
+            if repo_html_url and not mr.repo_html_url:
+                mr.repo_html_url = repo_html_url
+            mr.completed_at = datetime.now(UTC)
+            await db.commit()
+            return True
