@@ -1375,6 +1375,11 @@ async def process_github_webhook(
 
             await unarchive_service.handle_unarchive_command(payload)
             return {"message": "Unarchive command received and processing."}
+        if raw_comment.startswith("/set-default-branch"):
+            from app.services import default_branch_service
+
+            await default_branch_service.handle_set_default_branch_command(payload)
+            return {"message": "Set default branch command received and processing."}
 
     if (
         repo_name == "flathub/flathub"

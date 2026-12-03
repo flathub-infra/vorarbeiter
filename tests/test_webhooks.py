@@ -784,6 +784,28 @@ async def test_receive_github_webhook_dispatches_unarchive_comment(is_pr: bool):
     mock_handle_unarchive.assert_awaited_once_with(payload)
 
 
+@pytest.mark.parametrize("is_pr", [False, True])
+@pytest.mark.asyncio
+async def test_receive_github_webhook_dispatches_set_default_branch_comment(
+    is_pr: bool,
+):
+    payload = dict(SAMPLE_FLATHUB_MERGE_PAYLOAD)
+    payload["comment"] = {
+        "body": "/set-default-branch repo=org.example.App branch=beta"
+    }
+    if not is_pr:
+        payload["issue"] = {"number": 42}
+
+    with patch(
+        "app.services.default_branch_service.handle_set_default_branch_command",
+        new_callable=AsyncMock,
+    ) as mock_handle:
+        response = await process_github_webhook(uuid.uuid4(), None, payload)
+
+    assert response["message"] == "Set default branch command received and processing."
+    mock_handle.assert_awaited_once_with(payload)
+
+
 @pytest.mark.parametrize(
     ("body", "is_pr", "posted"),
     [
