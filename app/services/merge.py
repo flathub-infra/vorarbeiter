@@ -50,6 +50,8 @@ MERGE_WORKFLOW_REPO = "flathub-infra/vorarbeiter"
 MERGE_ERROR_REPO_CREATE_FAILED = "Failed to create repository"
 MERGE_ERROR_WORKFLOW_DISPATCH_FAILED = "Failed to dispatch merge workflow"
 MERGE_ERROR_GIT_PUSH_FAILED = "Git push workflow failed"
+MERGE_ERROR_PUSH_TIMED_OUT = "Git push workflow did not report back"
+MERGE_ERROR_FINALIZE_ABANDONED = "Merge finalization stopped without completing"
 FINALIZE_TASK = "app.tasks.finalize_merge"
 MERGE_COMPLETE_MARKER = "<!-- vorarbeiter:merge-complete:{merge_id} -->"
 GITHUB_GRAPHQL_INTERNAL_ERROR = "Something went wrong while executing your query"
@@ -925,9 +927,9 @@ class MergeService:
         if latest_request is None:
             return None
 
-        if (
-            latest_request.status != MergeStatus.FAILED
-            or latest_request.error != MERGE_ERROR_WORKFLOW_DISPATCH_FAILED
+        if latest_request.status != MergeStatus.FAILED or latest_request.error not in (
+            MERGE_ERROR_WORKFLOW_DISPATCH_FAILED,
+            MERGE_ERROR_PUSH_TIMED_OUT,
         ):
             return None
 

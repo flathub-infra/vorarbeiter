@@ -16,6 +16,7 @@ from app.schemas.merge import parse_app_merge_command, parse_merge_command
 from app.services.merge import (
     FINALIZE_TASK,
     GQL_GET_BRANCH_PROTECTIONS,
+    MERGE_ERROR_PUSH_TIMED_OUT,
     MERGE_ERROR_WORKFLOW_DISPATCH_FAILED,
     MergeCallbackConflictError,
     MergeInvalidTokenError,
@@ -1138,8 +1139,11 @@ class TestMergeServiceProcess:
         )
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error", [MERGE_ERROR_WORKFLOW_DISPATCH_FAILED, MERGE_ERROR_PUSH_TIMED_OUT]
+    )
     async def test_process_retries_after_dispatch_failure_with_existing_repo(
-        self, db_session_maker
+        self, db_session_maker, error
     ):
         service = MergeService()
         failed_merge_id = uuid.uuid4()
@@ -1160,7 +1164,7 @@ class TestMergeServiceProcess:
                     fork_url="https://github.com/user/repo.git",
                     fork_branch="main",
                     repo_html_url="https://github.com/flathub/org.example.App",
-                    error=MERGE_ERROR_WORKFLOW_DISPATCH_FAILED,
+                    error=error,
                 )
             )
             await session.commit()

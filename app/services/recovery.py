@@ -10,9 +10,12 @@ from sqlalchemy.orm import aliased
 from app.database import get_db
 from app.models import (
     FlatManagerWebhookDelivery,
+    MergeRequest,
+    MergeStatus,
     Pipeline,
     PipelineStatus,
 )
+from app.queue import app as queue_app
 from app.services import flat_manager_events
 from app.services.task_queue import defer
 
@@ -23,6 +26,7 @@ GAP_AGE = timedelta(minutes=10)
 INBOX_ALERT_AGE = timedelta(hours=24)
 FLAT_MANAGER_LOOKBACK = timedelta(hours=24)
 PUBLISHED_REPOS = ("stable", "beta")
+MERGE_STALE_AGE = timedelta(minutes=15)
 
 
 async def recover_stale() -> dict[str, int]:
@@ -32,6 +36,11 @@ async def recover_stale() -> dict[str, int]:
         DEFAULT_BUILD_TIMEOUT,
         REPROCHECK_TIMEOUT,
         STALE_PIPELINE_TIMEOUT,
+    )
+    from app.services.merge import (
+        FINALIZE_TASK,
+        MERGE_ERROR_FINALIZE_ABANDONED,
+        MERGE_ERROR_PUSH_TIMED_OUT,
     )
     from app.services.publishing import defer_publish
 
@@ -173,6 +182,54 @@ async def recover_stale() -> dict[str, int]:
                 FlatManagerWebhookDelivery.processed_at.is_(None)
             )
         )
+        merge_cutoff = now - MERGE_STALE_AGE
+        stale_pushes = cast(
+            CursorResult[Any],
+            await db.execute(
+                update(MergeRequest)
+                .where(
+                    MergeRequest.status == MergeStatus.PUSHING,
+                    MergeRequest.created_at < merge_cutoff,
+                )
+                .values(
+                    status=MergeStatus.FAILED,
+                    error=MERGE_ERROR_PUSH_TIMED_OUT,
+                    completed_at=now,
+                )
+            ),
+        )
+        finalizing = list(
+            await db.scalars(
+                select(MergeRequest.id).where(
+                    MergeRequest.status == MergeStatus.FINALIZING,
+                    MergeRequest.created_at < merge_cutoff,
+                )
+            )
+        )
+        if finalizing:
+            live = {
+                job.task_kwargs.get("merge_id")
+                for status in ("todo", "doing")
+                for job in await queue_app.job_manager.list_jobs_async(
+                    task=FINALIZE_TASK, status=status
+                )
+            }
+            finalizing = [
+                merge_id for merge_id in finalizing if str(merge_id) not in live
+            ]
+        if finalizing:
+            await db.execute(
+                update(MergeRequest)
+                .where(
+                    MergeRequest.id.in_(finalizing),
+                    MergeRequest.status == MergeStatus.FINALIZING,
+                )
+                .values(
+                    status=MergeStatus.FAILED,
+                    error=MERGE_ERROR_FINALIZE_ABANDONED,
+                    completed_at=now,
+                )
+            )
 
     counts = {
         "expired": expired.rowcount,
@@ -181,6 +238,7 @@ async def recover_stale() -> dict[str, int]:
         "unpublished": len(unpublished),
         "undelivered_events": len(undelivered),
         "abandoned_events": abandoned or 0,
+        "stale_merges": stale_pushes.rowcount + len(finalizing),
     }
     log = logger.warning if any(counts.values()) else logger.info
     log(

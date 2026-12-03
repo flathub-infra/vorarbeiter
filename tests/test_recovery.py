@@ -4,9 +4,23 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import ANY, AsyncMock, patch
 
 import pytest
+from procrastinate.testing import InMemoryConnector
+from sqlalchemy import select
 
-from app.models import FlatManagerWebhookDelivery, Pipeline, PipelineStatus
+from app.models import (
+    FlatManagerWebhookDelivery,
+    MergeRequest,
+    MergeStatus,
+    Pipeline,
+    PipelineStatus,
+)
+from app.queue import app as queue_app
 from app.services import recovery
+from app.services.merge import (
+    FINALIZE_TASK,
+    MERGE_ERROR_FINALIZE_ABANDONED,
+    MERGE_ERROR_PUSH_TIMED_OUT,
+)
 from app.utils.flat_manager import JobKind, JobStatus
 
 
@@ -201,3 +215,51 @@ async def test_sweep_without_gaps_defers_nothing(db_session_maker, env):
             "abandoned_events",
         )
     )
+
+
+def merge_request(status: MergeStatus, age: timedelta) -> MergeRequest:
+    return MergeRequest(
+        id=uuid.uuid4(),
+        pr_number=uuid.uuid4().int % 10**9,
+        app_id=f"org.test.App{uuid.uuid4().hex}",
+        target_branch="master",
+        pr_head_sha="a" * 40,
+        collaborators=[],
+        status=status,
+        comment_author="reviewer",
+        fork_url="https://github.com/user/repo.git",
+        fork_branch="main",
+        created_at=datetime.now(UTC) - age,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stale_merge_requests_fail_unless_still_in_progress(
+    db_session_maker, env
+):
+    stale_push = merge_request(MergeStatus.PUSHING, timedelta(minutes=16))
+    fresh_push = merge_request(MergeStatus.PUSHING, timedelta(minutes=1))
+    queued_finalize = merge_request(MergeStatus.FINALIZING, timedelta(hours=1))
+    abandoned_finalize = merge_request(MergeStatus.FINALIZING, timedelta(hours=2))
+    await add(
+        db_session_maker, stale_push, fresh_push, queued_finalize, abandoned_finalize
+    )
+    connector = InMemoryConnector()
+    with queue_app.replace_connector(connector):
+        await queue_app.configure_task(FINALIZE_TASK).defer_async(
+            merge_id=str(queued_finalize.id)
+        )
+        counts = await recovery.recover_stale()
+
+    assert counts["stale_merges"] == 2
+    async with db_session_maker() as db:
+        rows = {
+            row.id: (row.status, row.error)
+            for row in (await db.scalars(select(MergeRequest))).all()
+        }
+    assert rows == {
+        stale_push.id: (MergeStatus.FAILED, MERGE_ERROR_PUSH_TIMED_OUT),
+        fresh_push.id: (MergeStatus.PUSHING, None),
+        queued_finalize.id: (MergeStatus.FINALIZING, None),
+        abandoned_finalize.id: (MergeStatus.FAILED, MERGE_ERROR_FINALIZE_ABANDONED),
+    }
