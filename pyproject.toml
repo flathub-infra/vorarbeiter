@@ -34,7 +34,7 @@ dev = [
     "ruff==0.17.6",
     "pytest-xdist>=3.8.0",
     "granian[reload]>=2.7.9",
-    "pyrefly==1.5.0",
+    "pyrefly==1.5.2",
 ]
 
 [tool.mypy]
