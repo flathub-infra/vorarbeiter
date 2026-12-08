@@ -14,6 +14,35 @@ logger = structlog.get_logger(__name__)
 
 FLATHUB_REPO = "flathub/flathub"
 USAGE = "Usage: `/unarchive repo=<app id>`"
+GRAPHQL_URL = "https://api.github.com/graphql"
+REQUIRED_CHECKS = ["flathub/build", "flathub/permissions"]
+
+GQL_GET_BRANCH_PROTECTION_RULES = """
+query($name: String!) {
+    repository(owner: "flathub", name: $name) {
+        branchProtectionRules(first: 100) {
+            nodes {
+                id
+            }
+        }
+    }
+}
+"""
+
+GQL_SET_REQUIRED_CHECKS = """
+mutation($id: ID!, $contexts: [String!]) {
+    updateBranchProtectionRule(
+        input: {
+            branchProtectionRuleId: $id
+            requiresStatusChecks: true
+            requiresStrictStatusChecks: true
+            requiredStatusCheckContexts: $contexts
+        }
+    ) {
+        clientMutationId
+    }
+}
+"""
 
 
 class UnarchiveService:
@@ -102,10 +131,51 @@ class UnarchiveService:
             await self._post_comment(issue_number, f"❌ Failed to unarchive `{repo}`.")
             return
 
+        if not await self._set_required_checks(client, appid):
+            await self._post_comment(
+                issue_number,
+                f"⚠️ Repository `{repo}` is unarchived, but setting its required "
+                "checks failed.\n\ncc @flathub/reviewers",
+            )
+            return
+
         await self._post_comment(
             issue_number,
             f"✅ Repository `{repo}` is unarchived.\n\ncc @flathub/reviewers",
         )
+
+    async def _set_required_checks(self, client, appid: str) -> bool:
+        data = await self._graphql(
+            client, GQL_GET_BRANCH_PROTECTION_RULES, {"name": appid}
+        )
+        if data is None:
+            return False
+        for rule in data["repository"]["branchProtectionRules"]["nodes"]:
+            if (
+                await self._graphql(
+                    client,
+                    GQL_SET_REQUIRED_CHECKS,
+                    {"id": rule["id"], "contexts": REQUIRED_CHECKS},
+                )
+                is None
+            ):
+                return False
+        return True
+
+    async def _graphql(self, client, query: str, variables: dict) -> dict | None:
+        response = await client.request(
+            "post",
+            GRAPHQL_URL,
+            json={"query": query, "variables": variables},
+            context=variables,
+        )
+        if not response:
+            return None
+        body = response.json()
+        if body.get("errors"):
+            logger.error("GraphQL request failed", errors=body["errors"])
+            return None
+        return body["data"]
 
     async def _post_comment(self, issue_number: int, comment: str) -> None:
         await add_issue_comment(

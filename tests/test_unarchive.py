@@ -46,14 +46,24 @@ async def _run(
     repo_response=None,
     appid="org.example.App",
     patch_response=None,
+    rule_ids=("rule-1", "rule-2"),
+    graphql_errors=False,
 ):
+    async def request(method, url, **kwargs):
+        if method == "get":
+            return repo_response or _response(200, {"archived": True})
+        if method == "patch":
+            return patch_response or _response(200)
+        if graphql_errors:
+            return _response(200, {"errors": [{"message": "boom"}]})
+        nodes = [{"id": rule_id} for rule_id in rule_ids]
+        return _response(
+            200,
+            {"data": {"repository": {"branchProtectionRules": {"nodes": nodes}}}},
+        )
+
     client = AsyncMock()
-    client.request = AsyncMock(
-        side_effect=[
-            repo_response or _response(200, {"archived": True}),
-            patch_response or _response(200),
-        ]
-    )
+    client.request = AsyncMock(side_effect=request)
     post_comment = AsyncMock()
     with (
         patch(
@@ -74,14 +84,20 @@ async def _run(
             }
         )
     patches = [c for c in client.request.call_args_list if c.args[0] == "patch"]
+    mutations = [
+        c.kwargs["json"]["variables"]
+        for c in client.request.call_args_list
+        if c.args[0] == "post"
+        and "updateBranchProtectionRule" in c.kwargs["json"]["query"]
+    ]
     comments = [c.kwargs["comment"] for c in post_comment.call_args_list]
-    return patches, comments
+    return patches, mutations, comments
 
 
 class TestUnarchiveService:
     @pytest.mark.asyncio
     async def test_unauthorized_author_is_ignored(self):
-        patches, comments = await _run(
+        patches, _, comments = await _run(
             "/unarchive repo=org.example.App", authorized=False
         )
         assert patches == []
@@ -89,7 +105,7 @@ class TestUnarchiveService:
 
     @pytest.mark.asyncio
     async def test_invalid_command_refused(self):
-        patches, comments = await _run("/unarchive org.example.App")
+        patches, _, comments = await _run("/unarchive org.example.App")
         assert patches == []
         assert comments[0].startswith("❌")
 
@@ -104,7 +120,7 @@ class TestUnarchiveService:
         ids=["missing", "not-archived", "not-app"],
     )
     async def test_invalid_repo_refused(self, repo_response, appid):
-        patches, comments = await _run(
+        patches, _, comments = await _run(
             "/unarchive repo=org.example.App",
             repo_response=repo_response,
             appid=appid,
@@ -114,7 +130,7 @@ class TestUnarchiveService:
 
     @pytest.mark.asyncio
     async def test_unarchives_repo(self):
-        patches, comments = await _run("/unarchive repo=org.example.App")
+        patches, _, comments = await _run("/unarchive repo=org.example.App")
         assert len(patches) == 1
         assert patches[0].args[1] == (
             "https://api.github.com/repos/flathub/org.example.App"
@@ -124,8 +140,25 @@ class TestUnarchiveService:
 
     @pytest.mark.asyncio
     async def test_reports_failed_unarchive(self):
-        patches, comments = await _run(
+        patches, _, comments = await _run(
             "/unarchive repo=org.example.App", patch_response=_response(403)
         )
         assert len(patches) == 1
         assert comments[0].startswith("❌")
+
+    @pytest.mark.asyncio
+    async def test_sets_required_checks_on_every_rule(self):
+        _, mutations, comments = await _run("/unarchive repo=org.example.App")
+        assert mutations == [
+            {"id": rule_id, "contexts": ["flathub/build", "flathub/permissions"]}
+            for rule_id in ("rule-1", "rule-2")
+        ]
+        assert comments[0].startswith("✅")
+
+    @pytest.mark.asyncio
+    async def test_reports_failed_required_checks(self):
+        _, _, comments = await _run(
+            "/unarchive repo=org.example.App", graphql_errors=True
+        )
+        assert len(comments) == 1
+        assert comments[0].startswith("⚠️")
