@@ -101,7 +101,9 @@ class DefaultBranchService:
             )
             return
 
-        _, detected_appid, _ = await detect_appid_from_github(client, repo, branch)
+        _, detected_appid, _ = await detect_appid_from_github(
+            client, repo, repo_data["default_branch"]
+        )
         if detected_appid != appid:
             await self._post_comment(
                 issue_number, f"❌ Repository `{repo}` is not an app repository."
