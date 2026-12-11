@@ -1297,6 +1297,7 @@ async def process_github_webhook(
         }
 
     ignored_repos = [
+        "flathub/app.ryujinx.Ryujinx",
         "flathub/flathub",
         "flathub/org.freedesktop.Platform.GL.nvidia",
         "flathub/shared-modules",
