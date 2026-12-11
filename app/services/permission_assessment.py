@@ -359,7 +359,9 @@ async def _report(
         if outcome == "pending" and state.get("differences"):
             body += _diff(state["differences"])
             body += [
-                "Explain why these changes are needed; moderators may reject it.",
+                "You may need to explain why these changes are needed if the reasoning ",
+                "for them is non-obvious or not in the pull request description; ",
+                "moderators may reject it otherwise.",
                 "",
             ]
         if outcome == "pending":
