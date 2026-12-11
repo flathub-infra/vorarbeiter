@@ -9,6 +9,7 @@ runners:
     preinstall: |
       apt-get update
       apt-get install -y --no-install-recommends python3-urllib3
+      ln -sf /usr/bin/python3 /usr/local/bin/python
 
   medium-arm64:
     cpu: [8, 16]
@@ -20,6 +21,7 @@ runners:
     preinstall: |
       apt-get update
       apt-get install -y --no-install-recommends python3-urllib3
+      ln -sf /usr/bin/python3 /usr/local/bin/python
 
   large-amd64:
     cpu: [16, 32]
