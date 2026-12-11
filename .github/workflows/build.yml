@@ -158,7 +158,7 @@ jobs:
       - name: Disable Apparmor
         run: |
           sudo aa-teardown >/dev/null 2>&1 || true
-          sudo systemctl disable --now apparmor.service >/dev/null 2>&1
+          sudo systemctl disable --now apparmor.service >/dev/null 2>&1 || true
 
       - name: Enable unprivileged user namespaces
         run: |
@@ -488,7 +488,7 @@ jobs:
       - name: Disable Apparmor
         run: |
           sudo aa-teardown >/dev/null 2>&1 || true
-          sudo systemctl disable --now apparmor.service >/dev/null 2>&1
+          sudo systemctl disable --now apparmor.service >/dev/null 2>&1 || true
 
       - name: Enable unprivileged user namespaces
         run: |
