@@ -298,7 +298,7 @@ upload url:
     set -euxo pipefail
 
     for attempt in 1 2 3 4 5; do
-        if flat-manager-client push "{{url}}" repo; then
+        if flat-manager-client push --generate-static-deltas --ignore-delta '*.Debug' --ignore-delta '*.Sources' "{{url}}" repo; then
             exit 0
         fi
         if [ "$attempt" -eq 5 ]; then
