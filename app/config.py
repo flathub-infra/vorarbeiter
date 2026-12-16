@@ -1,3 +1,4 @@
+from pydantic_ai.settings import ServiceTier
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,7 @@ class Settings(BaseSettings):
     llm_url: str = ""
     llm_api_key: str = ""
     llm_model: str = ""
+    llm_service_tier: ServiceTier | None = None
     decisions_url: str = ""
     decisions_api_key: str = ""
     decisions_model: str = ""

@@ -245,16 +245,20 @@ class Deps:
             self.source_workspace.close()
 
 
+LLM_SETTINGS = OpenAIChatModelSettings(
+    timeout=600,
+    max_tokens=16000,
+    temperature=0,
+    openai_reasoning_effort="high",
+)
+if settings.llm_service_tier:
+    LLM_SETTINGS["service_tier"] = settings.llm_service_tier
+
 agent = Agent(
     output_type=Diagnosis,
     deps_type=Deps,
     instructions=INSTRUCTIONS,
-    model_settings=OpenAIChatModelSettings(
-        timeout=600,
-        max_tokens=16000,
-        temperature=0,
-        openai_reasoning_effort="high",
-    ),
+    model_settings=LLM_SETTINGS,
 )
 
 
