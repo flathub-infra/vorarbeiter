@@ -97,7 +97,6 @@ ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 TIMESTAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z ")
 STEP_HEADER = re.compile(r"^\S+ ##\[group\]Run ")
 URL = re.compile(r"(?:https?://|www\.)\S+", re.IGNORECASE)
-MAX_SUMMARY_CHARS = 300
 MAX_COMMENT_ISSUES = 3
 CANCELLED = "cancelled"
 SPOT_SUMMARY = (
@@ -1007,7 +1006,7 @@ async def diagnose(
 def clean_summary(summary: str) -> str:
     summary = URL.sub("", summary)
     summary = summary.translate(str.maketrans("", "", "@`*[]#>~|<"))
-    return " ".join(summary.split())[:MAX_SUMMARY_CHARS]
+    return " ".join(summary.split())
 
 
 def fenced(text: str) -> str:
