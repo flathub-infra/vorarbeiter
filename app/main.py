@@ -53,6 +53,7 @@ app.add_middleware(
     allow_origin_regex="http://localhost(:.*)?",
     allow_credentials=True,
     allow_headers=["*"],
+    expose_headers=["X-Inactive-Repos-Snapshot-Completed-At"],
 )
 
 app.add_middleware(LoggingMiddleware)
