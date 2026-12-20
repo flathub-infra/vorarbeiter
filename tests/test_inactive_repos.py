@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -9,6 +10,8 @@ from sqlalchemy import select
 
 from app.models import InactiveRepoSnapshot
 from app.services.inactive_repos import (
+    InactiveRepoIssueSync,
+    InactiveRepoIssueSyncResult,
     InactiveRepoScanError,
     InactiveRepoScanner,
     InactiveRepoScanResult,
@@ -122,6 +125,7 @@ async def test_scan_classification_boundaries_and_pagination():
         "later-page",
         "recent-prs-old-commit",
     ]
+    assert result.default_branches == dict.fromkeys(result.automatic_candidates, "main")
     assert result.repositories_seen == 7
     assert result.repositories_checked == 6
     assert result.repositories_at_pr_threshold == 5
@@ -336,15 +340,56 @@ async def test_failed_scan_leaves_previous_snapshot_unchanged(db_session_maker):
             return_value=scanner,
         ),
         patch("app.database.get_db", get_db),
+        patch("app.services.inactive_repos.InactiveRepoIssueSync") as issue_sync,
         pytest.raises(InactiveRepoScanError, match="mid-scan failure"),
     ):
         await refresh_inactive_repos()
 
     assert not database_opened
+    issue_sync.assert_not_called()
     async with db_session_maker() as db:
         snapshot = await db.scalar(select(InactiveRepoSnapshot))
         assert snapshot is not None
         assert snapshot.automatic_candidates == ["old"]
+
+
+@pytest.mark.asyncio
+async def test_stale_scan_does_not_sync_issues(db_session_maker):
+    from scripts.cronjob import refresh_inactive_repos
+
+    newer = datetime(2026, 9, 15, tzinfo=UTC)
+    async with db_session_maker() as db:
+        db.add(
+            InactiveRepoSnapshot(
+                organization="flathub",
+                scan_started_at=newer,
+                scan_completed_at=newer,
+                automatic_candidates=["new"],
+            )
+        )
+        await db.commit()
+
+    @asynccontextmanager
+    async def get_db():
+        async with db_session_maker() as db:
+            yield db
+            await db.commit()
+
+    scanner = Mock()
+    scanner.scan = AsyncMock(
+        return_value=replace(
+            sync_scan(["old"]), scan_started_at=newer - timedelta(days=1)
+        )
+    )
+    with (
+        patch("app.services.inactive_repos.InactiveRepoScanner", return_value=scanner),
+        patch("app.database.get_db", get_db),
+        patch("app.services.inactive_repos.InactiveRepoIssueSync") as issue_sync,
+    ):
+        result = await refresh_inactive_repos()
+
+    assert not result["published"]
+    issue_sync.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -412,3 +457,165 @@ async def test_older_overlapping_scan_cannot_replace_newer_snapshot(db_session_m
         assert snapshot is not None
         assert snapshot.scan_started_at.replace(tzinfo=UTC) == newer
         assert snapshot.automatic_candidates == ["new"]
+
+
+class FakeGitHub:
+    def __init__(self, routes):
+        self.routes = routes
+        self.requests = []
+
+    async def request_with_result(self, method, url, **kwargs):
+        path = url.removeprefix("https://api.github.com/")
+        self.requests.append((method, path, kwargs.get("json")))
+        return self.routes[method, path]
+
+    def writes(self):
+        return [request for request in self.requests if request[0] != "get"]
+
+
+def sync_scan(candidates, unobservable=()):
+    started_at = datetime(2026, 9, 15, tzinfo=UTC)
+    return InactiveRepoScanResult(
+        organization="flathub",
+        scan_started_at=started_at,
+        scan_completed_at=started_at,
+        automatic_candidates=sorted(candidates),
+        repositories_seen=len(candidates),
+        repositories_checked=len(candidates),
+        repositories_at_pr_threshold=len(candidates),
+        unobservable_repositories=list(unobservable),
+        default_branches={name: "master" for name in candidates},
+    )
+
+
+def tracking_issue(name, title="Repository marked as inactive"):
+    return {
+        "repository_url": f"https://api.github.com/repos/flathub/{name}",
+        "number": 7,
+        "title": title,
+    }
+
+
+def search(*issues):
+    return response(200, {"items": list(issues)})
+
+
+def open_routes(name, *, label_status=201, issue_status=201):
+    repo = f"repos/flathub/{name}"
+    collaborators = [
+        {"login": "alice", "type": "User"},
+        {"login": "renovate[bot]", "type": "Bot"},
+        {"login": "flathubbot", "type": "User"},
+        {"login": "bob", "type": "User"},
+    ]
+    return {
+        ("get", f"{repo}/issues"): response(200, []),
+        ("get", f"{repo}/collaborators"): response(200, collaborators),
+        ("post", f"{repo}/labels"): response(label_status, {}),
+        ("post", f"{repo}/issues"): response(issue_status, {}),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("label_status", [201, 422])
+async def test_issue_sync_opens_labelled_issue_pinging_collaborators(label_status):
+    github = FakeGitHub(
+        {
+            ("get", "search/issues"): search(),
+            **open_routes("app", label_status=label_status),
+        }
+    )
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(sync_scan(["app"]))
+
+    assert result == InactiveRepoIssueSyncResult(opened=["app"])
+    label, issue = github.writes()
+    assert label == ("post", "repos/flathub/app/labels", {"name": "inactive repo"})
+    assert issue[:2] == ("post", "repos/flathub/app/issues")
+    assert issue[2]["title"] == "Repository marked as inactive"
+    assert issue[2]["labels"] == ["inactive repo"]
+    assert "`master`" in issue[2]["body"]
+    assert issue[2]["body"].endswith("\n\ncc @flathub/reviewers @alice @bob")
+
+
+@pytest.mark.asyncio
+async def test_issue_sync_skips_candidate_with_open_issue():
+    github = FakeGitHub(
+        {
+            ("get", "search/issues"): search(tracking_issue("app")),
+            ("get", "repos/flathub/app/issues"): response(200, [tracking_issue("app")]),
+        }
+    )
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(sync_scan(["app"]))
+
+    assert result == InactiveRepoIssueSyncResult()
+    assert github.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_issue_sync_closes_issue_of_reactivated_repository():
+    github = FakeGitHub(
+        {
+            ("get", "search/issues"): search(tracking_issue("active")),
+            ("post", "repos/flathub/active/issues/7/comments"): response(201, {}),
+            ("patch", "repos/flathub/active/issues/7"): response(200, {}),
+        }
+    )
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(sync_scan([]))
+
+    assert result == InactiveRepoIssueSyncResult(closed=["active"])
+    comment, close = github.writes()
+    assert comment[:2] == ("post", "repos/flathub/active/issues/7/comments")
+    assert close == (
+        "patch",
+        "repos/flathub/active/issues/7",
+        {"state": "closed", "state_reason": "completed"},
+    )
+
+
+@pytest.mark.asyncio
+async def test_issue_sync_ignores_other_labelled_issues():
+    other = tracking_issue("active", title="Unrelated")
+    routes = open_routes("app")
+    routes["get", "repos/flathub/app/issues"] = response(200, [other])
+    github = FakeGitHub({("get", "search/issues"): search(other), **routes})
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(sync_scan(["app"]))
+
+    assert result == InactiveRepoIssueSyncResult(opened=["app"])
+    assert "repos/flathub/active/issues/7" not in [
+        path for _, path, _ in github.writes()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_issue_sync_leaves_unobservable_repository_alone():
+    github = FakeGitHub(
+        {("get", "search/issues"): search(tracking_issue("restricted"))}
+    )
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(
+        sync_scan([], unobservable=["restricted"])
+    )
+
+    assert result == InactiveRepoIssueSyncResult()
+    assert github.writes() == []
+
+
+@pytest.mark.asyncio
+async def test_issue_sync_continues_after_repository_failure():
+    github = FakeGitHub(
+        {
+            ("get", "search/issues"): search(),
+            **open_routes("broken", issue_status=410),
+            **open_routes("fine"),
+        }
+    )
+
+    result = await InactiveRepoIssueSync(auth=FakeAuth(github)).sync(
+        sync_scan(["broken", "fine"])
+    )
+
+    assert result == InactiveRepoIssueSyncResult(opened=["fine"], failed=["broken"])

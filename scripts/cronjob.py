@@ -63,13 +63,35 @@ async def prune_repo(repo: str) -> dict[str, Any]:
 
 
 async def refresh_inactive_repos() -> dict[str, Any]:
+    from sqlalchemy import select
+
     from app.database import get_db
-    from app.services.inactive_repos import InactiveRepoScanner, publish_snapshot
+    from app.models import InactiveRepoSnapshot
+    from app.pipelines.build import advisory_xact_lock
+    from app.services.inactive_repos import (
+        InactiveRepoIssueSync,
+        InactiveRepoIssueSyncResult,
+        InactiveRepoScanner,
+        publish_snapshot,
+    )
 
     try:
         scan = await InactiveRepoScanner().scan()
         async with get_db() as db:
             published = await publish_snapshot(db, scan)
+        async with get_db() as db:
+            await advisory_xact_lock(db, "inactive-repo-issues")
+            newer = await db.scalar(
+                select(InactiveRepoSnapshot.organization).where(
+                    InactiveRepoSnapshot.organization == scan.organization,
+                    InactiveRepoSnapshot.scan_started_at > scan.scan_started_at,
+                )
+            )
+            issues = (
+                InactiveRepoIssueSyncResult()
+                if newer
+                else await InactiveRepoIssueSync().sync(scan)
+            )
     except Exception as error:
         structlog.get_logger(__name__).exception("Inactive repository refresh failed")
         sentry_sdk.capture_exception(error)
@@ -86,6 +108,9 @@ async def refresh_inactive_repos() -> dict[str, Any]:
         "repositories_unobservable": len(scan.unobservable_repositories),
         "automatic_candidates": len(scan.automatic_candidates),
         "published": published,
+        "issues_opened": len(issues.opened),
+        "issues_closed": len(issues.closed),
+        "issues_failed": len(issues.failed),
     }
 
 
