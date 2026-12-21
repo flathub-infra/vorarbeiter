@@ -561,7 +561,7 @@ jobs:
         id: setup-oras
         if: ${{ github.event.inputs.app_id != 'flathub' }}
         continue-on-error: true
-        uses: oras-project/setup-oras@v2.0.4
+        uses: oras-project/setup-oras@v2.0.5
 
       - name: Wait before retrying ORAS setup
         if: ${{ steps.setup-oras.outcome == 'failure' }}
@@ -570,7 +570,7 @@ jobs:
       - name: Retry ORAS setup
         if: ${{ steps.setup-oras.outcome == 'failure' }}
         continue-on-error: true
-        uses: oras-project/setup-oras@v2.0.4
+        uses: oras-project/setup-oras@v2.0.5
 
       - name: Check build cache size
         id: cache-size
@@ -850,7 +850,7 @@ jobs:
         id: setup-oras
         if: ${{ steps.download.outcome == 'success' }}
         continue-on-error: true
-        uses: oras-project/setup-oras@v2.0.4
+        uses: oras-project/setup-oras@v2.0.5
 
       - name: Wait before retrying ORAS setup
         if: ${{ steps.setup-oras.outcome == 'failure' }}
@@ -859,7 +859,7 @@ jobs:
       - name: Retry ORAS setup
         if: ${{ steps.setup-oras.outcome == 'failure' }}
         continue-on-error: true
-        uses: oras-project/setup-oras@v2.0.4
+        uses: oras-project/setup-oras@v2.0.5
 
       - name: Delete image if too large
         if: ${{ steps.download.outcome == 'success' }}
