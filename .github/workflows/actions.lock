@@ -7,7 +7,7 @@ workflows:
         - 'actions/checkout@v7.0.1'
         - 'actions/download-artifact@v8.0.2'
         - 'actions/upload-artifact@v7.0.2'
-        - 'oras-project/setup-oras@v2.0.4'
+        - 'oras-project/setup-oras@v2.0.5'
         - 'runs-on/action@v2.7.1'
     '.github/workflows/ci.yml':
         - 'actions/checkout@v7.0.1'
@@ -55,9 +55,9 @@ dependencies:
         commit: 'sha1-f87e5991a6d7451dcb8d9637bfbc97413f497069'
         owner_id: 5429470
         repo_id: 288485773
-    'oras-project/setup-oras@v2.0.4':
-        ref: 'v2.0.4'
-        commit: 'sha1-ac735097e22fe643015b0d19645f7c9a69942128'
+    'oras-project/setup-oras@v2.0.5':
+        ref: 'v2.0.5'
+        commit: 'sha1-7aaaa39a92a58d993bf61fb110ec1fe52ce4b965'
         owner_id: 81890686
         repo_id: 590286646
     'runs-on/action@v2.7.1':
