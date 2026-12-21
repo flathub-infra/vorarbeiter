@@ -372,9 +372,11 @@ class InactiveRepoIssueSync:
             if error.status_code != 422:
                 raise
         body = (
-            "Automatic test builds on pull requests are paused, because this "
+            "Automatic test builds on pull requests and external data checker "
+            "runs are paused, because this "
             f"repository has {PR_THRESHOLD} or more open bot pull requests and no "
             f"commit on `{default_branch}` in {INACTIVITY_PERIOD.days} days. "
+            "To request a test build, comment `bot, build` on the pull request. "
             "Merge or close the pending pull requests to reactivate it.\n\n"
             f"cc @flathub/reviewers{mentions}"
         )
