@@ -623,6 +623,37 @@ async def test_publish_pipeline_publishes_newest_and_supersedes_rest(
 
 
 @pytest.mark.asyncio
+async def test_publish_pipeline_publishes_newest_of_each_ref(
+    publishing_service, publish_db
+):
+    pipelines = await add_committed(publish_db, 3)
+    newest, other_branch, older = pipelines
+    async with publish_db() as db:
+        for pipeline, branch in zip(pipelines, ("26.08", "25.08", "26.08")):
+            row = await db.get(Pipeline, pipeline.id)
+            row.params = {"ref": f"refs/heads/branch/{branch}"}
+        await db.commit()
+
+    with (
+        patch.object(
+            publishing_service.flat_manager,
+            "get_build_info",
+            AsyncMock(return_value=build_info(2)),
+        ),
+        patch.object(publishing_service.flat_manager, "publish") as publish,
+        patch.object(publishing_service.flat_manager, "purge") as purge,
+    ):
+        await publishing_service.publish_pipeline("org.test.App", "stable")
+
+    assert {call.args[0] for call in publish.await_args_list} == {
+        newest.build_id,
+        other_branch.build_id,
+    }
+    purge.assert_awaited_once_with(older.build_id)
+    assert await status_of(publish_db, other_branch) == PipelineStatus.COMMITTED
+
+
+@pytest.mark.asyncio
 async def test_publish_pipeline_not_ready_retries_and_keeps_supersede(
     publishing_service, publish_db
 ):

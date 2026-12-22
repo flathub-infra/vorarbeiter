@@ -87,9 +87,20 @@ class PublishingService:
             if not group:
                 return
             result = PublishResult()
-            await self._process_pipeline_group(
-                db, app_id, flat_manager_repo, group, result, datetime.now(tz=UTC)
-            )
+            by_ref: dict[str | None, list[Pipeline]] = {}
+            for pipeline in group:
+                by_ref.setdefault((pipeline.params or {}).get("ref"), []).append(
+                    pipeline
+                )
+            for pipelines in by_ref.values():
+                await self._process_pipeline_group(
+                    db,
+                    app_id,
+                    flat_manager_repo,
+                    pipelines,
+                    result,
+                    datetime.now(tz=UTC),
+                )
             waiting = [
                 str(pipeline.id)
                 for pipeline in group

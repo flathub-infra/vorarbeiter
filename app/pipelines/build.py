@@ -518,6 +518,8 @@ class BuildPipeline:
                 Pipeline.status.in_([PipelineStatus.RUNNING, PipelineStatus.PENDING]),
                 Pipeline.id != pipeline.id,
                 Pipeline.created_at < pipeline.created_at,
+                Pipeline.params["ref"].as_string()
+                == (pipeline.params or {}).get("ref"),
             )
 
             if flat_manager_repo not in ["stable", "beta"]:

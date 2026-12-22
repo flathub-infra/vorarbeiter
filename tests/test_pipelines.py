@@ -2600,6 +2600,50 @@ async def test_supersedes_pending_pipeline_without_build_id():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "old_ref,expected",
+    [
+        ("refs/heads/branch/26.08", PipelineStatus.SUPERSEDED),
+        ("refs/heads/branch/25.08", PipelineStatus.RUNNING),
+    ],
+)
+async def test_start_supersedes_stable_build_by_ref(
+    db_session_maker, old_ref, expected
+):
+    now = datetime.now(UTC)
+    old, new = (
+        Pipeline(
+            app_id="org.example.app",
+            params={"ref": ref, "build_type": "default"},
+            status=status,
+            flat_manager_repo="stable",
+            provider_data={},
+            created_at=created_at,
+        )
+        for ref, status, created_at in (
+            (old_ref, PipelineStatus.RUNNING, now - timedelta(minutes=5)),
+            ("refs/heads/branch/26.08", PipelineStatus.PENDING, now),
+        )
+    )
+    async with db_session_maker() as db:
+        db.add_all([old, new])
+        await db.commit()
+
+    build_pipeline = BuildPipeline()
+    build_pipeline.provider = AsyncMock(spec=GitHubActionsService)
+    build_pipeline.provider.dispatch.return_value = {}
+    build_pipeline.flat_manager = MagicMock()
+    build_pipeline.flat_manager.create_build = AsyncMock(return_value={"id": 1})
+    build_pipeline.flat_manager.create_token_subset = AsyncMock(return_value="t")
+    with patch("app.pipelines.build.cancel_pipeline", new_callable=AsyncMock) as cancel:
+        await build_pipeline.start_pipeline(new.id)
+
+    assert cancel.await_count == (expected == PipelineStatus.SUPERSEDED)
+    async with db_session_maker() as db:
+        assert (await db.get(Pipeline, old.id)).status == expected
+
+
+@pytest.mark.asyncio
 async def test_starting_older_pipeline_keeps_newer_running(db_session_maker):
     now = datetime.now(UTC)
     older = Pipeline(
