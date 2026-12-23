@@ -676,18 +676,15 @@ class MergeService:
             raise MergeInvalidTokenError("Invalid callback token")
         return merge_request
 
-    async def _create_push_token(self, app_id: str) -> str:
-        return await GitHubAppInstallationAuth("github_push_app").scoped_token(
-            [app_id], {"contents": "write", "workflows": "write"}
-        )
-
     async def create_push_token(self, merge_id: uuid.UUID, token: str) -> str:
         merge_request = await self._get_verified_request(merge_id, token)
         if merge_request.status != MergeStatus.PUSHING:
             raise MergeCallbackConflictError(
                 f"Merge request is in state {merge_request.status.value}"
             )
-        return await self._create_push_token(merge_request.app_id)
+        return await GitHubAppInstallationAuth("github_push_app").scoped_token(
+            [merge_request.app_id], {"contents": "write", "workflows": "write"}
+        )
 
     async def handle_callback(
         self, merge_id: uuid.UUID, callback_token: str, status: str
@@ -984,7 +981,6 @@ class MergeService:
     async def _dispatch_merge_workflow(self, merge_request: MergeRequest) -> None:
         client = get_github_client()
         callback_url = f"{settings.base_url}/api/merge/{merge_request.id}/callback"
-        push_token = await self._create_push_token(merge_request.app_id)
 
         payload = {
             "ref": "main",
@@ -993,9 +989,7 @@ class MergeService:
                 "expected_sha": merge_request.pr_head_sha,
                 "appid": merge_request.app_id,
                 "target_branch": merge_request.target_branch,
-                "push_token": push_token,
                 "callback_url": callback_url,
-                "callback_token": merge_request.callback_token,
             },
             "return_run_details": True,
         }

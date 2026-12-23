@@ -129,15 +129,14 @@ async def test_start_pipeline(build_pipeline, mock_db, submission):
     assert build_pipeline.provider.dispatch.called
     dispatch_call_args = build_pipeline.provider.dispatch.call_args[0]
     job_data = dispatch_call_args[2]
-    assert "base_sha" not in job_data["params"]["inputs"]
+    inputs = job_data["params"]["inputs"]
+    assert "base_sha" not in inputs
+    assert {"callback_token", "flat_manager_token"}.isdisjoint(inputs)
+    assert mock_httpx_client.request.call_count == 1
     if submission:
-        assert mock_httpx_client.request.call_count == 1
-        assert "flat_manager_token" not in job_data["params"]["inputs"]
-        assert job_data["params"]["inputs"]["expected_submission_sha"] == "a" * 40
+        assert inputs["expected_submission_sha"] == "a" * 40
     else:
-        assert mock_httpx_client.request.call_count == 2
-        assert job_data["params"]["inputs"]["flat_manager_token"] == "test-token"
-        assert "expected_submission_sha" not in job_data["params"]["inputs"]
+        assert "expected_submission_sha" not in inputs
 
 
 @pytest.mark.asyncio
@@ -236,22 +235,13 @@ async def test_start_pipeline_branch_mapping(
     assert mock_pipeline.status == PipelineStatus.RUNNING
     assert mock_pipeline.started_at is not None
 
-    assert mock_httpx_instance.request.call_count == 2
+    assert mock_httpx_instance.request.call_count == 1
     first_call_args = mock_httpx_instance.request.call_args_list[0]
     assert first_call_args[0][0] == "POST"
     post_url = first_call_args[0][1]
     post_data = first_call_args[1]["json"]
     assert "build" in post_url
     assert post_data["repo"] == expected_flat_manager_repo
-
-    second_call_args = mock_httpx_instance.request.call_args_list[1]
-    assert second_call_args[0][0] == "POST"
-    token_url = second_call_args[0][1]
-    token_data = second_call_args[1]["json"]
-    assert "token_subset" in token_url
-    assert token_data["name"] == "upload"
-    assert token_data["scope"] == ["upload"]
-    assert token_data["prefixes"] == [app_id]
 
     mock_github_provider.dispatch.assert_awaited_once()
     call_args, _call_kwargs = mock_github_provider.dispatch.call_args
@@ -1725,18 +1715,12 @@ def test_pipeline_metadata_callback_submission_app_id(
     pipeline_id = sample_pipeline.id
     sample_pipeline.app_id = "flathub"
     sample_pipeline.params = {"repo": "flathub/flathub"}
-    sample_pipeline.build_id = 12345
 
     mock_get_db_session = create_mock_get_db(mock_get_db)
-    create_token_subset = AsyncMock(return_value="scoped-token")
 
     with (
         patch("app.routes.pipelines.get_db", mock_get_db_session),
         patch("app.pipelines.build.get_db", mock_get_db_session),
-        patch(
-            "app.utils.flat_manager.FlatManagerClient.create_token_subset",
-            create_token_subset,
-        ),
     ):
         mock_get_db.get.return_value = sample_pipeline
         headers = {"Authorization": "Bearer test_token_12345"}
@@ -1748,7 +1732,7 @@ def test_pipeline_metadata_callback_submission_app_id(
         )
         assert response.status_code == 200
         assert response.json()["app_id"] == "org.real.AppId"
-        assert response.json()["flat_manager_token"] == "scoped-token"
+        assert "flat_manager_token" not in response.json()
 
         response = test_client.post(
             f"/api/pipelines/{pipeline_id}/callback/metadata",
@@ -1758,7 +1742,6 @@ def test_pipeline_metadata_callback_submission_app_id(
 
     assert response.status_code == status_code
     assert sample_pipeline.app_id == "org.real.AppId"
-    create_token_subset.assert_awaited_with(build_id=12345, app_id="org.real.AppId")
 
 
 @pytest.mark.parametrize(
@@ -2432,7 +2415,6 @@ async def test_supersedes_running_pipeline_on_start():
 
     mock_flat_manager = MagicMock()
     mock_flat_manager.create_build = AsyncMock(return_value={"id": 99999})
-    mock_flat_manager.create_token_subset = AsyncMock(return_value="upload-token")
     mock_flat_manager.get_build_url = MagicMock(
         return_value="https://flat-manager/build/99999"
     )
@@ -2507,7 +2489,6 @@ async def test_does_not_supersede_test_repo_pipelines():
 
     mock_flat_manager = MagicMock()
     mock_flat_manager.create_build = AsyncMock(return_value={"id": 99999})
-    mock_flat_manager.create_token_subset = AsyncMock(return_value="upload-token")
     mock_flat_manager.get_build_url = MagicMock(
         return_value="https://flat-manager/build/99999"
     )
@@ -2576,7 +2557,6 @@ async def test_supersedes_pending_pipeline_without_build_id():
 
     mock_flat_manager = MagicMock()
     mock_flat_manager.create_build = AsyncMock(return_value={"id": 99999})
-    mock_flat_manager.create_token_subset = AsyncMock(return_value="upload-token")
     mock_flat_manager.get_build_url = MagicMock(
         return_value="https://flat-manager/build/99999"
     )
@@ -2634,7 +2614,6 @@ async def test_start_supersedes_stable_build_by_ref(
     build_pipeline.provider.dispatch.return_value = {}
     build_pipeline.flat_manager = MagicMock()
     build_pipeline.flat_manager.create_build = AsyncMock(return_value={"id": 1})
-    build_pipeline.flat_manager.create_token_subset = AsyncMock(return_value="t")
     with patch("app.pipelines.build.cancel_pipeline", new_callable=AsyncMock) as cancel:
         await build_pipeline.start_pipeline(new.id)
 
@@ -2671,7 +2650,6 @@ async def test_starting_older_pipeline_keeps_newer_running(db_session_maker):
     build_pipeline.provider.dispatch.return_value = {}
     build_pipeline.flat_manager = MagicMock()
     build_pipeline.flat_manager.create_build = AsyncMock(return_value={"id": 1})
-    build_pipeline.flat_manager.create_token_subset = AsyncMock(return_value="t")
     with patch("app.pipelines.build.cancel_pipeline", new_callable=AsyncMock) as cancel:
         await build_pipeline.start_pipeline(older.id)
 

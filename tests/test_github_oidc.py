@@ -118,7 +118,7 @@ async def test_upload_token(db_session_maker, client, overrides, run_id, status_
     if status_code == 200:
         assert response.json() == {"token": "upload"}
         flat_manager.create_token_subset.assert_awaited_once_with(
-            build_id=7, app_id="org.example.App", duration=4 * 60 * 60
+            build_id=7, app_id="org.example.App"
         )
     else:
         flat_manager.create_token_subset.assert_not_awaited()
@@ -194,6 +194,8 @@ async def test_dispatched_merge_run_can_fetch_push_token(db_session_maker, clien
         assert fetch("42").status_code == 401
 
         await MergeService()._dispatch_merge_workflow(merge_request)
+        payload = json.loads(github.request.await_args.kwargs["content"])
+        assert {"callback_token", "push_token"}.isdisjoint(payload["inputs"])
 
         response = fetch("42")
         assert response.status_code == 200
@@ -217,12 +219,10 @@ async def test_merge_dispatch_survives_run_storage_failure(body, db_error):
         request=AsyncMock(return_value=MagicMock(status_code=200, json=lambda: body))
     )
     merge_request = MergeRequest(id=uuid.uuid4(), app_id="org.example.App")
-    service = MergeService()
     with (
         patch("app.services.merge.get_db", side_effect=db_error),
         patch("app.services.merge.get_github_client", return_value=github),
-        patch.object(service, "_create_push_token", AsyncMock(return_value="push")),
     ):
-        await service._dispatch_merge_workflow(merge_request)
+        await MergeService()._dispatch_merge_workflow(merge_request)
 
     github.request.assert_awaited_once()

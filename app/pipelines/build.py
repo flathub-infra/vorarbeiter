@@ -35,8 +35,6 @@ from app.utils.github_oidc import is_token_for_run
 
 logger = structlog.get_logger(__name__)
 
-UPLOAD_TOKEN_DURATION = 4 * 60 * 60
-
 
 class CallbackData(BaseModel):
     status: str | None = None
@@ -602,7 +600,6 @@ class BuildPipeline:
 
             build_log_url = f"{settings.base_url}/api/pipelines/{pipeline.id}/log_url"
 
-            upload_token = None
             if requires_flat_manager:
                 try:
                     build_data = await self.flat_manager.create_build(
@@ -620,11 +617,6 @@ class BuildPipeline:
                         )
 
                     pipeline.build_id = build_id
-
-                    if pipeline.app_id != "flathub":
-                        upload_token = await self.flat_manager.create_token_subset(
-                            build_id=build_id, app_id=pipeline.app_id
-                        )
                 except Exception as e:
                     logger.exception(
                         "Failed to create build in flat-manager",
@@ -637,7 +629,6 @@ class BuildPipeline:
                 "app_id": pipeline.app_id,
                 "git_ref": pipeline.params.get("ref", "master"),
                 "callback_url": f"{settings.base_url}/api/pipelines/{pipeline.id}/callback",
-                "callback_token": pipeline.callback_token,
                 "build_type": build_type,
                 "spot": "true" if pipeline.params.get("use_spot", True) else "false",
                 "pr_target_branch": pipeline.params.get("pr_target_branch", "master"),
@@ -657,8 +648,6 @@ class BuildPipeline:
                         "flat_manager_repo": flat_manager_repo,
                     }
                 )
-                if upload_token:
-                    inputs["flat_manager_token"] = upload_token
 
             if workflow_id == "reprocheck.yml":
                 build_pipeline_id = pipeline.params.get("build_pipeline_id")
@@ -799,15 +788,9 @@ class BuildPipeline:
             if (
                 parsed_data.app_id
                 and (pipeline.params or {}).get("repo") == "flathub/flathub"
+                and parsed_data.app_id != pipeline.app_id
             ):
-                if parsed_data.app_id != pipeline.app_id:
-                    raise ValueError("App ID does not match the pipeline app ID")
-                assert pipeline.build_id is not None
-                updates[
-                    "flat_manager_token"
-                ] = await self.flat_manager.create_token_subset(
-                    build_id=pipeline.build_id, app_id=pipeline.app_id
-                )
+                raise ValueError("App ID does not match the pipeline app ID")
 
             await db.commit()
             return pipeline, updates
@@ -1533,9 +1516,7 @@ class BuildPipeline:
             raise ValueError("Pipeline is not accepting uploads")
 
         return await self.flat_manager.create_token_subset(
-            build_id=pipeline.build_id,
-            app_id=pipeline.app_id,
-            duration=UPLOAD_TOKEN_DURATION,
+            build_id=pipeline.build_id, app_id=pipeline.app_id
         )
 
     async def handle_publication(self, pipeline: Pipeline) -> None:

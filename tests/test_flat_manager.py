@@ -375,7 +375,7 @@ class TestMiscellaneous:
                 "sub": "build/12345",
                 "scope": ["upload"],
                 "prefixes": ["org.test.App"],
-                "duration": 24 * 60 * 60,
+                "duration": 4 * 60 * 60,
             },
         )
 

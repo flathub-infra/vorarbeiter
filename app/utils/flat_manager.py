@@ -167,9 +167,7 @@ class FlatManagerClient:
             )
             raise
 
-    async def create_token_subset(
-        self, build_id: int, app_id: str, duration: int = 24 * 60 * 60
-    ) -> str:
+    async def create_token_subset(self, build_id: int, app_id: str) -> str:
         response = await self._request(
             "POST",
             f"{self.url}/api/v1/token_subset",
@@ -186,7 +184,7 @@ class FlatManagerClient:
                         ]
                     )
                 ),
-                "duration": duration,
+                "duration": 4 * 60 * 60,
             },
         )
         data: TokenResponse = response.json()
