@@ -19,13 +19,13 @@ on:
         default: 'master'
       push_token:
         description: 'Repo-scoped GitHub App token (push to flathub/<appid>)'
-        required: true
+        required: false
       callback_url:
         description: 'Vorarbeiter callback URL'
         required: true
       callback_token:
         description: 'Bearer token for callback auth'
-        required: true
+        required: false
 
 permissions: {}
 
@@ -33,10 +33,19 @@ concurrency:
   group: merge-${{ inputs.appid }}
   cancel-in-progress: false
 
+env:
+  FETCH_ID_TOKEN: >-
+    curl -fsSG --retry-all-errors --retry 5 --retry-delay 5 --max-time 30
+    -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+    --data-urlencode "audience=${{ inputs.callback_url }}"
+    "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value
+
 jobs:
   push:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      id-token: write
     steps:
       - name: Fetch commit from fork
         env:
@@ -107,10 +116,16 @@ jobs:
         env:
           APPID: ${{ inputs.appid }}
           TARGET_BRANCH: ${{ inputs.target_branch }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
         working-directory: repo
         run: |
           set -euo pipefail
-          PUSH_TOKEN="$(jq -r '.inputs.push_token' $GITHUB_EVENT_PATH)"
+          ID_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
+          echo "::add-mask::$ID_TOKEN"
+          PUSH_TOKEN="$(curl -fsS -X POST \
+            --retry 5 --retry-all-errors --retry-delay 5 --max-time 30 \
+            -H "Authorization: Bearer $ID_TOKEN" \
+            "$CALLBACK_URL/push_token" | jq -er .token)"
           echo "::add-mask::$PUSH_TOKEN"
           AUTH_B64="$(printf 'x-access-token:%s' "$PUSH_TOKEN" | base64 -w0)"
           echo "::add-mask::$AUTH_B64"
@@ -125,7 +140,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
         run: |
           set -euo pipefail
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
           status=failure
           [ "$JOB_STATUS" = "success" ] && status=success

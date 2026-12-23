@@ -36,7 +36,7 @@ on:
         required: true
       callback_token:
         description: 'Callback token'
-        required: true
+        required: false
       build_type:
         description: 'Build type'
         required: true
@@ -48,6 +48,11 @@ on:
 
 env:
   CACHE_SIZE_MAX: ${{ contains(fromJSON('["com.adamcake.bolt", "org.chromium.chromium", "io.github.ungoogled_software.ungoogled_chromium"]'), inputs.app_id) && '19327352832' || '6442450944' }}
+  FETCH_ID_TOKEN: >-
+    curl -fsSG --retry-all-errors --retry 5 --retry-delay 10 --retry-max-time 150 --connect-timeout 60
+    -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+    --data-urlencode "audience=${{ inputs.callback_url }}"
+    "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value
 
 jobs:
   check-event-type:
@@ -63,10 +68,12 @@ jobs:
   update-log-url:
     runs-on: ubuntu-slim
     needs: check-event-type
+    permissions:
+      id-token: write
     steps:
       - name: Report log URL to the backend
         run: |
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
 
           curl -fsS --retry-all-errors --retry 5 --retry-delay 10 \
@@ -78,6 +85,8 @@ jobs:
 
   validate-manifest:
     runs-on: ubuntu-latest
+    permissions:
+      id-token: write
     needs: [check-event-type, update-log-url]
     steps:
       - name: Set variables
@@ -203,7 +212,7 @@ jobs:
           fi
 
           if [[ -n "$EXPECTED_SUBMISSION_SHA" ]]; then
-            CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' "$GITHUB_EVENT_PATH")"
+            CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
             echo "::add-mask::$CALLBACK_TOKEN"
             curl -fsS --retry-all-errors --retry 5 --retry-delay 10 \
               --retry-max-time 150 --connect-timeout 60 -X POST \
@@ -233,7 +242,7 @@ jobs:
 
           echo "APP_ID=$(cat $APP_ID_FILE)" >> $GITHUB_ENV
 
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
           curl -fsS -o /dev/null --retry-all-errors --retry 5 --retry-delay 10 \
             --retry-max-time 150 --connect-timeout 60 -X POST \
@@ -269,7 +278,7 @@ jobs:
             END_OF_LIFE_REBASE=$(jq -r '.["end-of-life-rebase"] // empty' flathub.json 2>/dev/null)
 
             if [[ -n "$END_OF_LIFE" || -n "$END_OF_LIFE_REBASE" ]]; then
-              CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+              CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
               echo "::add-mask::$CALLBACK_TOKEN"
 
               JSON_DATA="{}"
@@ -386,19 +395,6 @@ jobs:
           echo "PR_TARGET_BRANCH=$INPUT_PR_TARGET_BRANCH" >> $GITHUB_ENV
           echo "BUILD_URL=${{ inputs.build_url }}" >> $GITHUB_ENV
           echo "BUILD_ARCH=${{ matrix.arch }}" >> $GITHUB_ENV
-          REPO_TOKEN="$(jq -r '.inputs.flat_manager_token // empty' $GITHUB_EVENT_PATH)"
-          if [[ -n "$REPO_TOKEN" ]]; then
-            echo "::add-mask::$REPO_TOKEN"
-            echo "REPO_TOKEN=$REPO_TOKEN" >> $GITHUB_ENV
-          fi
-
-      - name: Report OIDC request credential expiry
-        continue-on-error: true
-        run: |
-          echo "now=$(date -u +%FT%TZ) timeout=${{ matrix.timeout-minutes }}m"
-          jq -nr 'env.ACTIONS_ID_TOKEN_REQUEST_TOKEN | split(".")[1]
-            | gsub("-"; "+") | gsub("_"; "/") | . + "==="[:(4 - length % 4) % 4]
-            | @base64d | fromjson | "nbf=\(.nbf | todate) exp=\(.exp | todate)"'
 
       - name: Create work directory
         run: |
@@ -559,20 +555,7 @@ jobs:
 
           test -f "$APP_ID_FILE" || { echo "Failed to find file $APP_ID_FILE"; exit 1; }
 
-          APP_ID="$(cat $APP_ID_FILE)"
-          echo "APP_ID=$APP_ID" >> $GITHUB_ENV
-
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
-          echo "::add-mask::$CALLBACK_TOKEN"
-          REPO_TOKEN="$(curl -fsS --retry-all-errors --retry 5 --retry-delay 10 \
-            --retry-max-time 150 --connect-timeout 60 -X POST \
-            -H "Content-Type: application/json" \
-            -H "Authorization: Bearer $CALLBACK_TOKEN" \
-            -d "$(jq -n --arg app_id "$APP_ID" '{app_id: $app_id}')" \
-            "${{ inputs.callback_url }}/metadata" | jq -r '.flat_manager_token // empty')"
-          test -n "$REPO_TOKEN" || { echo "No upload token returned for $APP_ID"; exit 1; }
-          echo "::add-mask::$REPO_TOKEN"
-          echo "REPO_TOKEN=$REPO_TOKEN" >> $GITHUB_ENV
+          echo "APP_ID=$(cat $APP_ID_FILE)" >> $GITHUB_ENV
 
       - name: Set up ORAS
         id: setup-oras
@@ -681,6 +664,15 @@ jobs:
 
       - name: Upload build
         run: |
+          ID_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
+          echo "::add-mask::$ID_TOKEN"
+          REPO_TOKEN="$(curl -fsS --retry-all-errors --retry 5 --retry-delay 10 \
+            --retry-max-time 150 --connect-timeout 60 -X POST \
+            -H "Authorization: Bearer $ID_TOKEN" \
+            "${{ inputs.callback_url }}/upload_token" | jq -er .token)"
+          echo "::add-mask::$REPO_TOKEN"
+          export REPO_TOKEN
+
           docker run --rm \
             --security-opt apparmor=unconfined \
             --security-opt seccomp=${GITHUB_WORKSPACE}/flatpak.seccomp.json \
@@ -770,7 +762,7 @@ jobs:
             exit 0
           fi
 
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")" || exit 0
           echo "::add-mask::$CALLBACK_TOKEN"
 
           COST_RESPONSE=$(curl -s -X POST \
@@ -799,10 +791,12 @@ jobs:
     runs-on: ubuntu-slim
     needs: [check-event-type, update-log-url, validate-manifest, setup-matrix, build]
     if: ${{ always() }}
+    permissions:
+      id-token: write
     steps:
       - name: Report job status
         run: |
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
 
           echo "${{ toJson(needs) }}"

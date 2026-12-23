@@ -22,7 +22,7 @@ on:
         required: true
       callback_token:
         description: 'Callback token'
-        required: true
+        required: false
       build_type:
         description: 'Build type'
         required: true
@@ -36,13 +36,22 @@ on:
         required: false
         default: 'master'
 
+env:
+  FETCH_ID_TOKEN: >-
+    curl -fsSG --retry-all-errors --retry 5 --retry-delay 10 --retry-max-time 150 --connect-timeout 60
+    -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN"
+    --data-urlencode "audience=${{ inputs.callback_url }}"
+    "$ACTIONS_ID_TOKEN_REQUEST_URL" | jq -er .value
+
 jobs:
   update-log-url:
     runs-on: ubuntu-slim
+    permissions:
+      id-token: write
     steps:
       - name: Report log URL to the backend
         run: |
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
 
           curl -fsS --retry-all-errors --retry 5 --retry-delay 10 \
@@ -72,6 +81,8 @@ jobs:
     needs: [update-log-url, setup-runner]
     runs-on: ${{ needs.setup-runner.outputs.runner }}
     timeout-minutes: ${{ fromJSON(needs.setup-runner.outputs.timeout) }}
+    permissions:
+      id-token: write
     steps:
       - name: Disable AppArmor
         run: |
@@ -140,7 +151,7 @@ jobs:
       - name: Report job status
         if: always()
         run: |
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
 
           if [[ "${{ job.status }}" == "cancelled" ]]; then
@@ -206,10 +217,12 @@ jobs:
     runs-on: ubuntu-slim
     needs: [reprocheck]
     if: ${{ always() && needs.reprocheck.result == 'failure' }}
+    permissions:
+      id-token: write
     steps:
       - name: Report job status
         run: |
-          CALLBACK_TOKEN="$(jq -r '.inputs.callback_token' $GITHUB_EVENT_PATH)"
+          CALLBACK_TOKEN="$(bash -c "$FETCH_ID_TOKEN")"
           echo "::add-mask::$CALLBACK_TOKEN"
 
           curl -sS --retry-all-errors --retry 5 --retry-delay 10 \

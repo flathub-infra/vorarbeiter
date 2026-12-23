@@ -46,20 +46,16 @@ def _commit(repo: Path, content: str) -> str:
 
 
 def _run_verification(tmp_path: Path, job: str, expected_sha: str):
-    event_path = tmp_path / "event.json"
-    event_path.write_text('{"inputs":{"callback_token":"test-token"}}')
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     curl_log = tmp_path / "curl.log"
-    (bin_dir / "jq").write_text("#!/bin/sh\necho test-token\n")
     (bin_dir / "curl").write_text('#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$CURL_LOG"\n')
-    (bin_dir / "jq").chmod(0o755)
     (bin_dir / "curl").chmod(0o755)
     env = {
         **os.environ,
         "CURL_LOG": str(curl_log),
         "EXPECTED_SUBMISSION_SHA": expected_sha,
-        "GITHUB_EVENT_PATH": str(event_path),
+        "FETCH_ID_TOKEN": "echo test-token",
         "GITHUB_WORKSPACE": str(tmp_path),
         "PATH": f"{bin_dir}:{os.environ['PATH']}",
     }
