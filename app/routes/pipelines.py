@@ -336,6 +336,24 @@ async def pipeline_cost_callback(
     )
 
 
+@pipelines_router.post(
+    "/pipelines/{pipeline_id:uuid}/callback/upload_token",
+    status_code=http_status.HTTP_200_OK,
+)
+async def pipeline_upload_token(
+    pipeline_id: uuid.UUID,
+    build_pipeline: VerifiedBuildPipeline,
+) -> dict[str, str]:
+    try:
+        token = await build_pipeline.create_upload_token(pipeline_id)
+    except ValueError as e:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=str(e),
+        )
+    return {"token": token}
+
+
 @pipelines_router.get(
     "/pipelines/{pipeline_id:uuid}/log_url",
 )

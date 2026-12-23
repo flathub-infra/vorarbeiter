@@ -6,6 +6,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, cast
 
+import httpx2 as httpx
 import structlog
 from gql import Client, gql
 from gql.transport.exceptions import (
@@ -41,6 +42,7 @@ from app.utils.github import (
     transient_failure,
 )
 from app.utils.github_app import GitHubAppInstallationAuth
+from app.utils.github_oidc import is_token_for_run
 from app.utils.manifest import detect_appid_from_github
 
 logger = structlog.get_logger(__name__)
@@ -657,23 +659,45 @@ class MergeService:
             )
         return None
 
+    async def _get_verified_request(
+        self, merge_id: uuid.UUID, token: str
+    ) -> MergeRequest:
+        async with get_db() as db:
+            merge_request = await db.get(MergeRequest, merge_id)
+        if not merge_request:
+            logger.error("Merge request not found", merge_id=str(merge_id))
+            raise MergeNotFoundError(f"Merge request {merge_id} not found")
+
+        audience = f"{settings.base_url}/api/merge/{merge_id}/callback"
+        if not secrets.compare_digest(
+            token, merge_request.callback_token
+        ) and not await is_token_for_run(token, audience, merge_request.provider_data):
+            logger.error("Invalid callback token", merge_id=str(merge_id))
+            raise MergeInvalidTokenError("Invalid callback token")
+        return merge_request
+
+    async def _create_push_token(self, app_id: str) -> str:
+        return await GitHubAppInstallationAuth("github_push_app").scoped_token(
+            [app_id], {"contents": "write", "workflows": "write"}
+        )
+
+    async def create_push_token(self, merge_id: uuid.UUID, token: str) -> str:
+        merge_request = await self._get_verified_request(merge_id, token)
+        if merge_request.status != MergeStatus.PUSHING:
+            raise MergeCallbackConflictError(
+                f"Merge request is in state {merge_request.status.value}"
+            )
+        return await self._create_push_token(merge_request.app_id)
+
     async def handle_callback(
         self, merge_id: uuid.UUID, callback_token: str, status: str
     ) -> None:
         target_status = (
             MergeStatus.FINALIZING if status == "success" else MergeStatus.FAILED
         )
+        merge_request = await self._get_verified_request(merge_id, callback_token)
 
         async with get_db() as db:
-            merge_request = await db.get(MergeRequest, merge_id)
-            if not merge_request:
-                logger.error("Merge request not found", merge_id=str(merge_id))
-                raise MergeNotFoundError(f"Merge request {merge_id} not found")
-
-            if not secrets.compare_digest(callback_token, merge_request.callback_token):
-                logger.error("Invalid callback token", merge_id=str(merge_id))
-                raise MergeInvalidTokenError("Invalid callback token")
-
             if merge_request.status != MergeStatus.PUSHING:
                 logger.warning(
                     "Unexpected merge request status for callback",
@@ -960,9 +984,7 @@ class MergeService:
     async def _dispatch_merge_workflow(self, merge_request: MergeRequest) -> None:
         client = get_github_client()
         callback_url = f"{settings.base_url}/api/merge/{merge_request.id}/callback"
-        push_token = await GitHubAppInstallationAuth("github_push_app").scoped_token(
-            [merge_request.app_id], {"contents": "write", "workflows": "write"}
-        )
+        push_token = await self._create_push_token(merge_request.app_id)
 
         payload = {
             "ref": "main",
@@ -975,6 +997,7 @@ class MergeService:
                 "callback_url": callback_url,
                 "callback_token": merge_request.callback_token,
             },
+            "return_run_details": True,
         }
 
         response = await client.request(
@@ -986,6 +1009,26 @@ class MergeService:
 
         if not response:
             raise RuntimeError("Failed to dispatch merge workflow")
+
+        try:
+            await self._store_workflow_run(merge_request.id, response)
+        except Exception:
+            logger.exception(
+                "Failed to store merge workflow run",
+                merge_id=str(merge_request.id),
+            )
+
+    async def _store_workflow_run(
+        self, merge_id: uuid.UUID, response: httpx.Response
+    ) -> None:
+        owner, repo = MERGE_WORKFLOW_REPO.split("/")
+        run_id = str(response.json()["workflow_run_id"])
+        async with get_db() as db:
+            await db.execute(
+                update(MergeRequest)
+                .where(MergeRequest.id == merge_id)
+                .values(provider_data={"owner": owner, "repo": repo, "run_id": run_id})
+            )
 
     async def _set_all_branch_protections(
         self, appid: str, patterns: tuple[str, ...]

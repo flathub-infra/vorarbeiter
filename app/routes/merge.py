@@ -1,4 +1,6 @@
 import uuid
+from collections.abc import Generator
+from contextlib import contextmanager
 
 import structlog
 from fastapi import APIRouter, HTTPException, Request
@@ -15,18 +17,53 @@ logger = structlog.get_logger(__name__)
 merge_router = APIRouter(prefix="/api/merge", tags=["merge"])
 
 
-@merge_router.post(
-    "/{merge_id}/callback",
-    status_code=http_status.HTTP_200_OK,
-)
-async def merge_callback(merge_id: uuid.UUID, request: Request):
+def _bearer_token(request: Request) -> str:
     auth_header = request.headers.get("authorization", "")
     if not auth_header.startswith("Bearer "):
         raise HTTPException(
             status_code=http_status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid authorization header",
         )
-    callback_token = auth_header.removeprefix("Bearer ")
+    return auth_header.removeprefix("Bearer ")
+
+
+@contextmanager
+def _merge_errors_as_http() -> Generator[None]:
+    try:
+        yield
+    except MergeNotFoundError as err:
+        raise HTTPException(
+            status_code=http_status.HTTP_404_NOT_FOUND,
+            detail=str(err),
+        )
+    except MergeInvalidTokenError as err:
+        raise HTTPException(
+            status_code=http_status.HTTP_401_UNAUTHORIZED,
+            detail=str(err),
+        )
+    except MergeCallbackConflictError as err:
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail=str(err),
+        )
+
+
+@merge_router.post(
+    "/{merge_id}/callback/push_token",
+    status_code=http_status.HTTP_200_OK,
+)
+async def merge_push_token(merge_id: uuid.UUID, request: Request) -> dict[str, str]:
+    with _merge_errors_as_http():
+        token = await merge_service.create_push_token(merge_id, _bearer_token(request))
+    return {"token": token}
+
+
+@merge_router.post(
+    "/{merge_id}/callback",
+    status_code=http_status.HTTP_200_OK,
+)
+async def merge_callback(merge_id: uuid.UUID, request: Request):
+    callback_token = _bearer_token(request)
 
     try:
         body = await request.json()
@@ -48,21 +85,6 @@ async def merge_callback(merge_id: uuid.UUID, request: Request):
             detail="Invalid status value",
         )
 
-    try:
+    with _merge_errors_as_http():
         await merge_service.handle_callback(merge_id, callback_token, status)
-    except MergeNotFoundError as err:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail=str(err),
-        )
-    except MergeInvalidTokenError as err:
-        raise HTTPException(
-            status_code=http_status.HTTP_401_UNAUTHORIZED,
-            detail=str(err),
-        )
-    except MergeCallbackConflictError as err:
-        raise HTTPException(
-            status_code=http_status.HTTP_409_CONFLICT,
-            detail=str(err),
-        )
     return {"status": "ok", "merge_id": str(merge_id)}

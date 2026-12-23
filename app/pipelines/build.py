@@ -31,8 +31,11 @@ from app.utils.github import (
     update_commit_status,
     validate_pipeline_commit_params,
 )
+from app.utils.github_oidc import is_token_for_run
 
 logger = structlog.get_logger(__name__)
+
+UPLOAD_TOKEN_DURATION = 4 * 60 * 60
 
 
 class CallbackData(BaseModel):
@@ -836,7 +839,7 @@ class BuildPipeline:
 
             try:
                 run_id = parsed_data.log_url.rstrip("/").split("/")[-1]
-                provider_data["run_id"] = run_id
+                provider_data.setdefault("run_id", run_id)
                 pipeline.provider_data = provider_data
             except (IndexError, AttributeError):
                 logger.warning(
@@ -1509,10 +1512,31 @@ class BuildPipeline:
             if not pipeline:
                 raise ValueError(f"Pipeline {pipeline_id} not found")
 
-            if not secrets.compare_digest(token, pipeline.callback_token):
-                raise ValueError("Invalid callback token")
+        audience = f"{settings.base_url}/api/pipelines/{pipeline_id}/callback"
+        if not secrets.compare_digest(
+            token, pipeline.callback_token
+        ) and not await is_token_for_run(token, audience, pipeline.provider_data or {}):
+            raise ValueError("Invalid callback token")
 
-            return pipeline
+        return pipeline
+
+    async def create_upload_token(self, pipeline_id: uuid.UUID) -> str:
+        async with get_db() as db:
+            pipeline = await db.get(Pipeline, pipeline_id)
+
+        if (
+            pipeline is None
+            or pipeline.status != PipelineStatus.RUNNING
+            or pipeline.build_id is None
+            or pipeline.app_id == "flathub"
+        ):
+            raise ValueError("Pipeline is not accepting uploads")
+
+        return await self.flat_manager.create_token_subset(
+            build_id=pipeline.build_id,
+            app_id=pipeline.app_id,
+            duration=UPLOAD_TOKEN_DURATION,
+        )
 
     async def handle_publication(self, pipeline: Pipeline) -> None:
         """Handle all post-publication actions for a pipeline."""
