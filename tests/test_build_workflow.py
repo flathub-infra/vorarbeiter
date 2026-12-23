@@ -6,6 +6,12 @@ import pytest
 import yaml
 
 
+@pytest.fixture(autouse=True)
+def clear_git_environment(monkeypatch):
+    for name in [name for name in os.environ if name.startswith("GIT_")]:
+        monkeypatch.delenv(name)
+
+
 def _verification_script(job: str) -> str:
     workflow = yaml.safe_load(Path(".github/workflows/build.yml").read_text())
     steps = workflow["jobs"][job]["steps"]
