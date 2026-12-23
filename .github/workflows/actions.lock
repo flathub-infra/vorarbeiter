@@ -18,7 +18,6 @@ workflows:
     '.github/workflows/lockfile.yml':
         - 'actions/checkout@v7.0.1'
     '.github/workflows/merge.yml': []
-    '.github/workflows/oidc-probe.yml': []
     '.github/workflows/reprocheck.yml': []
 dependencies:
     'actions/checkout@v7.0.1':
