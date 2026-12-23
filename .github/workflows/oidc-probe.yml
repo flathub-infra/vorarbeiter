@@ -7,12 +7,11 @@ permissions: {}
 
 jobs:
   probe:
-    runs-on: ubuntu-latest
+    runs-on: runs-on=${{ github.run_id }}-${{ github.run_attempt }}/runner=medium-amd64/tag=arch-amd64/retry=false/spot=true
     timeout-minutes: ${{ matrix.timeout }}
     strategy:
-      fail-fast: false
       matrix:
-        timeout: [30, 360, 540]
+        timeout: [540]
     permissions:
       id-token: write
     steps:
