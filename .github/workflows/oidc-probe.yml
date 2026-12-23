@@ -1,0 +1,24 @@
+name: OIDC expiry probe
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ matrix.timeout }}
+    strategy:
+      fail-fast: false
+      matrix:
+        timeout: [30, 360, 540]
+    permissions:
+      id-token: write
+    steps:
+      - name: Report OIDC request credential expiry
+        run: |
+          echo "now=$(date -u +%FT%TZ) timeout=${{ matrix.timeout }}m"
+          jq -nr 'env.ACTIONS_ID_TOKEN_REQUEST_TOKEN | split(".")[1]
+            | gsub("-"; "+") | gsub("_"; "/") | . + "==="[:(4 - length % 4) % 4]
+            | @base64d | fromjson | "nbf=\(.nbf | todate) exp=\(.exp | todate)"'
