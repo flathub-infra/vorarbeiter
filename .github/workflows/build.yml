@@ -598,6 +598,7 @@ jobs:
           app_id_lc=${APP_ID,,}
           cd "${GITHUB_WORKSPACE}/work"
           oras pull ghcr.io/flathub-infra/vorarbeiter/cache/flatpak-builder/${app_id_lc}/stable-${{ matrix.arch }}:latest || exit 0
+          find .flatpak-builder -path '*/git/*' -name '*.lock' -delete
 
       - name: Download sources
         run: |
