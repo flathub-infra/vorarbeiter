@@ -927,7 +927,9 @@ async def test_pending_comment_shows_permission_diff(
         "- org.freedesktop.Flatpak=talk\n"
         "+ org.freedesktop.Flatpak=own\n"
         "```\n\n"
-        "Explain why these changes are needed; moderators may reject it."
+        "You may need to explain why these changes are needed if the reasoning for "
+        "them is non-obvious or not in the pull request description; moderators may "
+        "reject it otherwise."
     ) in body
     assert "Merging is blocked until a Flathub moderator approves." in body
 
