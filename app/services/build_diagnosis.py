@@ -248,7 +248,7 @@ LLM_SETTINGS = OpenAIChatModelSettings(
     timeout=600,
     max_tokens=16000,
     temperature=0,
-    openai_reasoning_effort="high",
+    openai_reasoning_effort="low",
 )
 if settings.llm_service_tier:
     LLM_SETTINGS["service_tier"] = settings.llm_service_tier
