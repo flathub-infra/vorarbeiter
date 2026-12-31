@@ -1383,6 +1383,17 @@ async def process_github_webhook(
             return {"message": "Set default branch command received and processing."}
 
     if (
+        repo_name.startswith("flathub/")
+        and payload.get("action") == "created"
+        and payload.get("issue", {}).get("pull_request")
+        and (payload.get("comment", {}).get("body") or "").strip() == "/review"
+    ):
+        await add_issue_comment(
+            repo_name, payload["issue"]["number"], REVIEW_COMMAND_MSG
+        )
+        return {"message": "Review command received."}
+
+    if (
         repo_name == "flathub/flathub"
         and payload.get("action") == "created"
         and payload.get("issue", {}).get("pull_request")
@@ -1394,11 +1405,6 @@ async def process_github_webhook(
 
             await merge_service.handle_merge_command(payload)
             return {"message": "Merge command received and processing."}
-        if raw_comment.strip() == "/review":
-            await add_issue_comment(
-                repo_name, payload["issue"]["number"], REVIEW_COMMAND_MSG
-            )
-            return {"message": "Review command received."}
 
     if (
         repo_name.startswith("flathub/")

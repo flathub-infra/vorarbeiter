@@ -811,24 +811,26 @@ async def test_receive_github_webhook_dispatches_set_default_branch_comment(
 
 
 @pytest.mark.parametrize(
-    ("body", "is_pr", "posted"),
+    ("repo", "body", "is_pr", "posted"),
     [
-        ("/review\n", True, True),
-        ("/review", False, False),
-        ("/reviewed", True, False),
+        ("flathub/flathub", "/review\n", True, True),
+        ("flathub/org.example.App", "/review", True, True),
+        ("other/org.example.App", "/review", True, False),
+        ("flathub/flathub", "/review", False, False),
+        ("flathub/flathub", "/reviewed", True, False),
     ],
 )
 @pytest.mark.asyncio
 async def test_receive_github_webhook_replies_to_review_comment(
-    body: str, is_pr: bool, posted: bool
+    repo: str, body: str, is_pr: bool, posted: bool
 ):
     issue = {"number": 42, **({"pull_request": {"url": "u"}} if is_pr else {})}
     payload = {
         **SAMPLE_FLATHUB_MERGE_PAYLOAD,
+        "repository": {"full_name": repo},
         "comment": {"body": body},
         "issue": issue,
     }
-
     with (
         patch(
             "app.routes.webhooks.add_issue_comment", new_callable=AsyncMock
@@ -842,7 +844,7 @@ async def test_receive_github_webhook_replies_to_review_comment(
 
     if posted:
         mock_add_comment.assert_awaited_once()
-        assert mock_add_comment.call_args_list[0].args[:2] == ("flathub/flathub", 42)
+        assert mock_add_comment.call_args_list[0].args[:2] == (repo, 42)
     else:
         mock_add_comment.assert_not_awaited()
 
